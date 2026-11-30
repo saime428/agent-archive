@@ -1051,6 +1051,9 @@ Expected: `ImportError: cannot import name 'run_live_eval'`。
 - **`failure_detail`**：未通过的检查没有说明文字时，只写检查名。
 - **汇总的 token**：求和时跳过 `model_calls == 0` 的尝试（例如落盘用例就失败的 `harness_error`）；其余尝试里只要有一次对应字段是 `None`，该项就是 `None`。
 - **测试里的版本号**：断言用 `agent.__version__`，不写死字面量。
+- **异常路径也要标记中止**（第 1 轮复审后补充）：尝试循环里冒出非 `KeyboardInterrupt` 的异常时，`aborted = "error"`，发布后让异常继续上抛。`aborted` 的取值因此是 `None`、`"cancelled"`、`"provider_error"`、`"error"`。
+- **报告头记录选中的用例**（第 1 轮复审后补充）：`header["cases"]` 是选中的用例 id 列表，按运行顺序。
+- **代码修订在建目录之前算**（第 1 轮复审后补充）：这样它运行期间的 Ctrl+C 不会留下空目录；取包目录的那一行也放进它自己的 `try` 里。
 
 - [ ] **Step 4: 实现 `report_record`**
 

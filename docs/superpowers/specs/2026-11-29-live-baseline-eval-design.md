@@ -76,6 +76,7 @@ agent eval live [--cwd <workspace>] --yes
 | 全部尝试跑完 | 0（与通过率无关） | 完整 |
 | 用户中断（Ctrl+C，或某次尝试以 `cancelled` 结束） | 1 | 已完成的部分，标记 `aborted` 和原因 |
 | 第一次尝试以 `provider_error` 结束 | 1 | 同上 |
+| 尝试循环里出现意外异常（例如进度输出失败） | 1 | 已完成的部分，`aborted` 记为 `error` |
 | 评测程序自身失败（存储、报告发布） | 1 | 可能没有 |
 | 预检或参数错误 | 2 | 不写任何文件 |
 
@@ -226,7 +227,7 @@ agent eval live [--cwd <workspace>] --yes
 
 **汇总：** 尝试总数、`passed` 数和比例、`checks_passed` 数、`done_but_failed` 数、终态分布、模型调用和 Tool 调用的总数与均值、三项 token 总数、缓存命中率（`cached_tokens / prompt_tokens`，用量不全时为空）、总耗时。
 
-**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`（实际生效的值：配置开启且 provider 支持）、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`。不记录 `base_url`。
+**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`（实际生效的值：配置开启且 provider 支持）、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`、选中的用例 id 列表（和 `repeat` 一起可以算出计划内应有多少次尝试，用来判断报告是否被截断）。不记录 `base_url`。
 
 CLI 每次尝试输出一行有界文本，每个用例一行通过次数，最后是汇总和报告的相对路径。
 
