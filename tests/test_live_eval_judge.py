@@ -124,3 +124,44 @@ def test_higher_priority_pytest_config_names_are_violations(tmp_path: Path, name
     (root / name).write_text(content, encoding="utf-8")
     result = judge(case, root, state, python=sys.executable, final=None)
     assert (result.checks_passed, result.protected_violation) == (False, name)
+
+
+@pytest.mark.parametrize("path", ["sub/PYTEST.TOML", "Conftest.py", "sub/Tox.ini"])
+def test_pytest_config_names_are_matched_case_insensitively(tmp_path: Path, path: str) -> None:
+    case = LiveCase("c", "t", (("tests/test_a.py", PASSING_TEST),), (PytestCheck(),))
+    root = _ws(tmp_path)
+    state = materialize(case, root)
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("", encoding="utf-8")
+    assert judge(case, root, state, python=sys.executable, final=None).protected_violation == path
+
+
+def test_secret_straddling_the_tail_cut_is_redacted_not_leaked(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    import agent.core.live_eval_judge as judge_module
+
+    secret = "sk-ABCDEFGHSTRADDLE12345678"
+    text = "head " + secret + " " + "y" * 1_990
+    assert text.index(secret) < len(text) - 2_000 < text.index(secret) + len(secret)
+
+    def fake_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 1, text.encode("utf-8"), b"")
+
+    monkeypatch.setattr(judge_module.subprocess, "run", fake_run)
+    case = LiveCase("c", "t", (("tests/test_a.py", PASSING_TEST),), (PytestCheck(),))
+    root = _ws(tmp_path)
+    state = materialize(case, root)
+    outcome = judge(case, root, state, python=sys.executable, final=None).checks[0]
+    assert outcome.passed is False and len(outcome.detail) <= 2_000
+    assert "STRADDLE" not in outcome.detail and "12345678" not in outcome.detail
+
+
+def test_failing_pytest_detail_keeps_chinese_output(tmp_path: Path) -> None:
+    body = "def test_x():\n    print('中文输出')\n    assert False, '判定失败'\n"
+    case = LiveCase("c", "t", (("tests/test_x.py", body),), (PytestCheck(),))
+    root = _ws(tmp_path)
+    state = materialize(case, root)
+    outcome = judge(case, root, state, python=sys.executable, final=None).checks[0]
+    assert outcome.passed is False
+    assert "中文输出" in outcome.detail and "判定失败" in outcome.detail

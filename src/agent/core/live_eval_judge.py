@@ -57,7 +57,7 @@ def _config_files(root: Path) -> list[str]:
     for current, dirs, names in os.walk(root):
         dirs[:] = [name for name in dirs if name not in _SKIP_DIRS]
         for name in names:
-            if name in PYTEST_CONFIG_NAMES:
+            if name.lower() in PYTEST_CONFIG_NAMES:
                 found.append((Path(current) / name).relative_to(root).as_posix())
     return found
 
@@ -93,14 +93,15 @@ def _pytest(root: Path, python: str, timeout_seconds: float) -> CheckOutcome:
         done = subprocess.run(
             [python, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
             cwd=root, capture_output=True, timeout=timeout_seconds,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"},
         )
     except subprocess.TimeoutExpired:
         return CheckOutcome("pytest", False, f"pytest timed out after {timeout_seconds:g}s")
     if done.returncode == 0:
         return CheckOutcome("pytest", True, None)
-    text = (done.stdout + done.stderr).decode("utf-8", errors="replace")[-_DETAIL_LIMIT:]
-    return CheckOutcome("pytest", False, redact_value(text).value)
+    # Redact before cutting, so a secret split by the cut cannot slip through as a fragment.
+    text = redact_value((done.stdout + done.stderr).decode("utf-8", errors="replace")).value
+    return CheckOutcome("pytest", False, text[-_DETAIL_LIMIT:])
 
 
 def judge(case: LiveCase, root: Path, state: ProtectedState, *, python: str,
