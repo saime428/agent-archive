@@ -66,3 +66,16 @@ def test_trace_call_chain_answer_is_what_the_fixture_computes(tmp_path: Path) ->
                          cwd=root, capture_output=True, text=True, timeout=30)
     assert out.stdout.strip() == case.solution_final
     assert all(case.solution_final not in content for _path, content in case.fixtures)
+
+
+def test_noisy_case_hides_the_failure_behind_the_first_20000_chars(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "fix_behind_noisy_output")
+    root = tmp_path / "ws"
+    root.mkdir()
+    materialize(case, root)
+    out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                         cwd=root, capture_output=True, text=True, timeout=60)
+    assert out.returncode != 0
+    head = out.stdout[:20_000]
+    assert "test_balance" not in head and "assert" not in head
+    assert "test_balance" in out.stdout[20_000:]

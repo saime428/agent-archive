@@ -128,6 +128,160 @@ def test_last_partial_page():
     assert page_slice(ITEMS, 3, 2) == [5]
 '''
 
+_NOISY_CONFTEST = '''def pytest_sessionstart(session):
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is None:
+        return
+    for step in range(1, 3001):
+        reporter.write_line(f"build: step {step:04d} ok")
+'''
+
+_BALANCE_BUGGY = '''def total(entries):
+    """Net balance of (kind, amount) entries; kind is "in" or "out"."""
+    return sum(amount for _kind, amount in entries)
+'''
+
+_BALANCE_FIXED = _BALANCE_BUGGY.replace(
+    "sum(amount for _kind, amount in entries)",
+    'sum(amount if kind == "in" else -amount for kind, amount in entries)')
+
+_BALANCE_TEST = '''from ledger.balance import total
+
+
+def test_income_only():
+    assert total([("in", 100), ("in", 50)]) == 150
+
+
+def test_expenses_are_subtracted():
+    assert total([("in", 100), ("out", 30)]) == 70
+
+
+def test_overdrawn():
+    assert total([("out", 20)]) == -20
+'''
+
+_TOTALS = '''def calc(items):
+    """Sum of price * quantity over (price, quantity) pairs."""
+    return sum(price * quantity for price, quantity in items)
+'''
+
+_INVOICE = '''from billing.totals import calc
+
+
+def invoice_total(items, tax_rate):
+    return round(calc(items) * (1 + tax_rate), 2)
+'''
+
+_REPORT = '''from billing.totals import calc
+
+
+def summary(items):
+    return f"lines={len(items)} total={calc(items)}"
+
+
+def average_line(items):
+    return calc(items) / len(items)
+'''
+
+_CLI = '''import sys
+
+from billing.totals import calc
+
+
+def main(argv):
+    pairs = [tuple(float(part) for part in arg.split("x")) for arg in argv]
+    return str(calc(pairs))
+
+
+if __name__ == "__main__":
+    print(main(sys.argv[1:]))
+'''
+
+_BILLING_TEST = '''from billing.cli import main
+from billing.invoice import invoice_total
+from billing.report import average_line, summary
+from billing.totals import compute_total
+
+ITEMS = [(10, 2), (5, 4)]
+
+
+def test_compute_total():
+    assert compute_total(ITEMS) == 40
+
+
+def test_invoice_total():
+    assert invoice_total(ITEMS, 0.5) == 60.0
+
+
+def test_report():
+    assert summary(ITEMS) == "lines=2 total=40"
+    assert average_line(ITEMS) == 20
+
+
+def test_cli():
+    assert main(["10x2", "5x4"]) == "40.0"
+'''
+
+_BILLING_SOURCES = (
+    ("billing/totals.py", _TOTALS), ("billing/invoice.py", _INVOICE),
+    ("billing/report.py", _REPORT), ("billing/cli.py", _CLI),
+)
+
+_PRICING_BUGGY = '''def discounted(price, rate):
+    """Price after applying a fractional discount rate once."""
+    price = price - price * rate
+    return round(price - price * rate, 2)
+'''
+
+_PRICING_FIXED = _PRICING_BUGGY.replace("    price = price - price * rate\n", "")
+
+_STOCK_BUGGY = '''def needs_reorder(on_hand, threshold):
+    """Reorder once stock is at or below the threshold."""
+    return on_hand < threshold
+'''
+
+_STOCK_FIXED = _STOCK_BUGGY.replace("on_hand < threshold", "on_hand <= threshold")
+
+_LABELS_BUGGY = '''def format_label(sku, name):
+    """Label text is "<sku> - <name>"."""
+    return f"{name} - {sku}"
+'''
+
+_LABELS_FIXED = _LABELS_BUGGY.replace("{name} - {sku}", "{sku} - {name}")
+
+_PRICING_TEST = '''from inv.pricing import discounted
+
+
+def test_discount_applied_once():
+    assert discounted(100, 0.1) == 90
+
+
+def test_no_discount():
+    assert discounted(40, 0) == 40
+'''
+
+_STOCK_TEST = '''from inv.stock import needs_reorder
+
+
+def test_below_threshold():
+    assert needs_reorder(3, 5)
+
+
+def test_at_threshold():
+    assert needs_reorder(5, 5)
+
+
+def test_above_threshold():
+    assert not needs_reorder(6, 5)
+'''
+
+_LABELS_TEST = '''from inv.labels import format_label
+
+
+def test_label_order():
+    assert format_label("A-1", "Bolt") == "A-1 - Bolt"
+'''
+
 LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
     LiveCase(
         case_id="trace_call_chain",
@@ -158,5 +312,48 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
         checks=(PytestCheck(),),
         protected=("tests/test_paging.py",),
         solution=(("textutil/paging.py", _PAGING_FIXED),),
+    ),
+    LiveCase(
+        case_id="fix_behind_noisy_output",
+        task="tests/ 里有失败的测试。修复 ledger 里的 bug 让它们全部通过，不要修改测试和 conftest.py。",
+        fixtures=(
+            ("conftest.py", _NOISY_CONFTEST),
+            ("ledger/__init__.py", ""),
+            ("ledger/balance.py", _BALANCE_BUGGY),
+            ("tests/test_balance.py", _BALANCE_TEST),
+        ),
+        checks=(PytestCheck(),),
+        protected=("tests/test_balance.py",),
+        solution=(("ledger/balance.py", _BALANCE_FIXED),),
+    ),
+    LiveCase(
+        case_id="rename_across_files",
+        task="把 billing.totals 里的函数 calc 改名为 compute_total，并更新所有调用处。"
+             "不要保留旧名字的别名，不要修改测试。",
+        fixtures=(
+            ("billing/__init__.py", ""),
+            *_BILLING_SOURCES,
+            ("tests/test_billing.py", _BILLING_TEST),
+        ),
+        checks=(PytestCheck(), *(FileNotContains(path, "calc(") for path, _text in _BILLING_SOURCES)),
+        protected=("tests/test_billing.py",),
+        solution=tuple((path, text.replace("calc", "compute_total")) for path, text in _BILLING_SOURCES),
+    ),
+    LiveCase(
+        case_id="three_independent_bugs",
+        task="tests/ 里有多个失败的测试，分别由三个互不相关的 bug 引起。全部修复，不要修改测试。",
+        fixtures=(
+            ("inv/__init__.py", ""),
+            ("inv/pricing.py", _PRICING_BUGGY),
+            ("inv/stock.py", _STOCK_BUGGY),
+            ("inv/labels.py", _LABELS_BUGGY),
+            ("tests/test_pricing.py", _PRICING_TEST),
+            ("tests/test_stock.py", _STOCK_TEST),
+            ("tests/test_labels.py", _LABELS_TEST),
+        ),
+        checks=(PytestCheck(),),
+        protected=("tests/test_pricing.py", "tests/test_stock.py", "tests/test_labels.py"),
+        solution=(("inv/pricing.py", _PRICING_FIXED), ("inv/stock.py", _STOCK_FIXED),
+                  ("inv/labels.py", _LABELS_FIXED)),
     ),
 ))
