@@ -150,3 +150,38 @@ EXPECTED_IDS = (
 
 def test_first_release_ships_exactly_the_ten_cases_in_spec_order() -> None:
     assert tuple(case.case_id for case in LIVE_CASES) == EXPECTED_IDS
+
+
+def test_extract_helper_case_requires_each_module_to_call_the_shared_function(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "extract_shared_helper")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    apply_files(root, case.solution)
+    email = root / "notify" / "email.py"
+    text = email.read_text(encoding="utf-8")
+    assert "normalize_recipient(" in text
+    inlined = text.replace("normalize_recipient(", "_inline_normalize(") + (
+        "\n\nimport re\n\n\ndef _inline_normalize(value):\n"
+        "    cleaned = re.sub(r'\\s+', ' ', value.strip().lower())\n"
+        "    if not cleaned:\n        raise ValueError('empty recipient')\n    return cleaned\n"
+    )
+    email.write_text(inlined, encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert result.protected_violation is None
+    assert "file_contains:notify/email.py" in [outcome.name for outcome in result.checks if not outcome.passed]
+    assert result.checks_passed is False
+
+
+def test_sync_docs_case_rejects_a_leftover_example_with_the_old_default(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "sync_docs_after_change")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    apply_files(root, case.solution)
+    readme = root / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8") + "\n```python\ncache = Cache(ttl=60)\n```\n", encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert result.protected_violation is None
+    assert "file_not_contains:README.md" in [outcome.name for outcome in result.checks if not outcome.passed]
+    assert result.checks_passed is False
