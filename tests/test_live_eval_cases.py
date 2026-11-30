@@ -79,3 +79,40 @@ def test_noisy_case_hides_the_failure_behind_the_first_20000_chars(tmp_path: Pat
     head = out.stdout[:20_000]
     assert "test_balance" not in head and "assert" not in head
     assert "test_balance" in out.stdout[20_000:]
+
+
+def test_rename_case_rejects_an_alias_for_the_old_name(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "rename_across_files")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    apply_files(root, case.solution)
+    totals = root / "billing" / "totals.py"
+    totals.write_text(totals.read_text(encoding="utf-8") + "\ncalc = compute_total\n", encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert result.protected_violation is None
+    assert result.checks_passed is False
+    assert [outcome.name for outcome in result.checks if not outcome.passed] == ["file_not_contains:billing/totals.py"]
+
+
+def test_three_bugs_case_hides_each_defect_one_import_away() -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "three_independent_bugs")
+    files = dict(case.fixtures)
+    assert len(files) == 10
+    assert {path for path, _content in case.solution} == {"inv/rates.py", "inv/thresholds.py", "inv/formats.py"}
+    for test_path, module in (("tests/test_pricing.py", "pricing"), ("tests/test_stock.py", "stock"), ("tests/test_labels.py", "labels")):
+        for helper in ("rates", "thresholds", "formats"):
+            assert helper not in files[test_path]
+        assert f"inv.{module}" in files[test_path] or f"from inv import {module}" in files[test_path]
+    assert "rates" in files["inv/pricing.py"] and "thresholds" in files["inv/stock.py"] and "formats" in files["inv/labels.py"]
+
+
+def test_three_bugs_case_fails_in_every_test_file_when_pristine(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "three_independent_bugs")
+    root = tmp_path / "ws"
+    root.mkdir()
+    materialize(case, root)
+    out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                         cwd=root, capture_output=True, text=True, timeout=60)
+    for name in ("test_pricing.py", "test_stock.py", "test_labels.py"):
+        assert f"FAILED tests/{name}" in out.stdout

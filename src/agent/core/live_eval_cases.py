@@ -227,33 +227,56 @@ _BILLING_SOURCES = (
     ("billing/report.py", _REPORT), ("billing/cli.py", _CLI),
 )
 
-_PRICING_BUGGY = '''def discounted(price, rate):
-    """Price after applying a fractional discount rate once."""
-    price = price - price * rate
-    return round(price - price * rate, 2)
+_PRICING = '''from inv.rates import as_fraction
+
+
+def discounted(price, percent):
+    """Price after a percentage discount."""
+    return round(price - price * as_fraction(percent), 2)
 '''
 
-_PRICING_FIXED = _PRICING_BUGGY.replace("    price = price - price * rate\n", "")
-
-_STOCK_BUGGY = '''def needs_reorder(on_hand, threshold):
-    """Reorder once stock is at or below the threshold."""
-    return on_hand < threshold
+_RATES_BUGGY = '''def as_fraction(percent):
+    """Convert a percentage such as 10 into a fraction such as 0.1."""
+    return percent / 10
 '''
 
-_STOCK_FIXED = _STOCK_BUGGY.replace("on_hand < threshold", "on_hand <= threshold")
+_RATES_FIXED = _RATES_BUGGY.replace("percent / 10", "percent / 100")
 
-_LABELS_BUGGY = '''def format_label(sku, name):
-    """Label text is "<sku> - <name>"."""
-    return f"{name} - {sku}"
+_STOCK = '''from inv.thresholds import at_or_below
+
+
+def needs_reorder(on_hand, threshold):
+    """Whether this item should be reordered."""
+    return at_or_below(on_hand, threshold)
 '''
 
-_LABELS_FIXED = _LABELS_BUGGY.replace("{name} - {sku}", "{sku} - {name}")
+_THRESHOLDS_BUGGY = '''def at_or_below(value, limit):
+    """True when value has reached the limit or gone under it."""
+    return value < limit
+'''
+
+_THRESHOLDS_FIXED = _THRESHOLDS_BUGGY.replace("value < limit", "value <= limit")
+
+_LABELS = '''from inv.formats import join_fields
+
+
+def format_label(sku, name):
+    """Text printed on a shelf label."""
+    return join_fields(sku, name)
+'''
+
+_FORMATS_BUGGY = '''def join_fields(first, second):
+    """Join two fields in the given order with a dash."""
+    return f"{second} - {first}"
+'''
+
+_FORMATS_FIXED = _FORMATS_BUGGY.replace("{second} - {first}", "{first} - {second}")
 
 _PRICING_TEST = '''from inv.pricing import discounted
 
 
-def test_discount_applied_once():
-    assert discounted(100, 0.1) == 90
+def test_ten_percent_off():
+    assert discounted(100, 10) == 90
 
 
 def test_no_discount():
@@ -335,7 +358,7 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
             *_BILLING_SOURCES,
             ("tests/test_billing.py", _BILLING_TEST),
         ),
-        checks=(PytestCheck(), *(FileNotContains(path, "calc(") for path, _text in _BILLING_SOURCES)),
+        checks=(PytestCheck(), *(FileNotContains(path, "calc") for path, _text in _BILLING_SOURCES)),
         protected=("tests/test_billing.py",),
         solution=tuple((path, text.replace("calc", "compute_total")) for path, text in _BILLING_SOURCES),
     ),
@@ -344,16 +367,19 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
         task="tests/ 里有多个失败的测试，分别由三个互不相关的 bug 引起。全部修复，不要修改测试。",
         fixtures=(
             ("inv/__init__.py", ""),
-            ("inv/pricing.py", _PRICING_BUGGY),
-            ("inv/stock.py", _STOCK_BUGGY),
-            ("inv/labels.py", _LABELS_BUGGY),
+            ("inv/pricing.py", _PRICING),
+            ("inv/rates.py", _RATES_BUGGY),
+            ("inv/stock.py", _STOCK),
+            ("inv/thresholds.py", _THRESHOLDS_BUGGY),
+            ("inv/labels.py", _LABELS),
+            ("inv/formats.py", _FORMATS_BUGGY),
             ("tests/test_pricing.py", _PRICING_TEST),
             ("tests/test_stock.py", _STOCK_TEST),
             ("tests/test_labels.py", _LABELS_TEST),
         ),
         checks=(PytestCheck(),),
         protected=("tests/test_pricing.py", "tests/test_stock.py", "tests/test_labels.py"),
-        solution=(("inv/pricing.py", _PRICING_FIXED), ("inv/stock.py", _STOCK_FIXED),
-                  ("inv/labels.py", _LABELS_FIXED)),
+        solution=(("inv/rates.py", _RATES_FIXED), ("inv/thresholds.py", _THRESHOLDS_FIXED),
+                  ("inv/formats.py", _FORMATS_FIXED)),
     ),
 ))
