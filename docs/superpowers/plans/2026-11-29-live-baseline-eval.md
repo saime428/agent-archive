@@ -1014,9 +1014,9 @@ Expected: `ImportError: cannot import name 'run_live_eval'`。
 顺序固定如下。
 
 1. **参数校验**，不满足抛 `LivePreflightError`，此时不得创建任何目录：`repeat` 在 1–5；`max_iterations` 为 `None` 或在 1–200；`label` 为 `None` 或匹配 `[A-Za-z0-9._-]{1,64}`；`only` 里的 id 互不重复且都存在于用例集。用例集是 `validated_live_cases(cases or LIVE_CASES)`，`only` 非空时按用例集的顺序过滤。
-2. **存储**：`eval_id = "live_" + uuid.uuid4().hex[:12]`；`eval_dir = _prepare_eval_directory(workspace.resolve(), eval_id)`，它抛的 `EvalError` 转成 `LiveEvalError`。
-3. **构造 client**：`pinned = pinned_config(config)`；`llm = MeteredLLM((llm_factory or make_llm)(pinned))`。
-4. **清理环境**：从 `os.environ` 里移除 `workspace_secret_keys(workspace)` 的所有键，以及 `config.api_key_env` 和 `config.deepseek_api_key_env`。必须在第 3 步之后。
+2. **构造 client**：`pinned = pinned_config(config)`；`llm = MeteredLLM((llm_factory or make_llm)(pinned))`。工厂抛出任何 `Exception` 时转成 `LivePreflightError("Could not create the provider client: <有界、脱敏的消息>")`。这一步排在建目录之前，所以失败时不留任何文件（任务 6 实现者指出后调整了顺序）。
+3. **存储**：`eval_id = "live_" + uuid.uuid4().hex[:12]`；`eval_dir = _prepare_eval_directory(workspace.resolve(), eval_id)`，它抛的 `EvalError` 转成 `LiveEvalError`。
+4. **清理环境**：从 `os.environ` 里移除 `workspace_secret_keys(workspace)` 的所有键，以及 `config.api_key_env` 和 `config.deepseek_api_key_env`。必须在第 2 步之后。
 5. **尝试循环**：按用例顺序，每个用例跑 `repeat` 次，编号从 1 开始。尝试目录是 `eval_dir / "cases" / case.case_id / f"a{n}"`。每次尝试：
    1. 建目录，`state = materialize(case, attempt_dir)`。
    2. 审批处理器是一个闭包：调用 `approve_action`；批准时，action 名是 `run_command` 就给命令计数加一，否则给写入计数加一。

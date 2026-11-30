@@ -87,6 +87,7 @@ agent eval live [--cwd <workspace>] --yes
 
 - 有效配置里的 provider 不是 `fake`。
 - 该 provider 需要密钥时，密钥存在。
+- 能构造出 provider 的 client（例如 OpenAI 兼容 provider 配了 `base_url`）。
 - PATH 上能解析出 `python`，且用它执行 `-m pytest --version` 成功。解析结果在本次评测内固定下来，判定时用的也是它。
 
 ## 运行配置
@@ -225,7 +226,7 @@ agent eval live [--cwd <workspace>] --yes
 
 **汇总：** 尝试总数、`passed` 数和比例、`checks_passed` 数、`done_but_failed` 数、终态分布、模型调用和 Tool 调用的总数与均值、三项 token 总数、缓存命中率（`cached_tokens / prompt_tokens`，用量不全时为空）、总耗时。
 
-**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`。不记录 `base_url`。
+**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`（实际生效的值：配置开启且 provider 支持）、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`。不记录 `base_url`。
 
 CLI 每次尝试输出一行有界文本，每个用例一行通过次数，最后是汇总和报告的相对路径。
 
