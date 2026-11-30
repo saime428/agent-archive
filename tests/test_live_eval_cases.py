@@ -139,3 +139,14 @@ def test_three_bugs_case_rejects_fixes_that_bypass_the_helpers(tmp_path: Path) -
     failed = [outcome.name for outcome in result.checks if not outcome.passed]
     assert "file_contains:inv/pricing.py" in failed and "file_contains:inv/stock.py" in failed
     assert result.checks_passed is False
+
+
+EXPECTED_IDS = (
+    "trace_call_chain", "fix_off_by_one", "fix_behind_noisy_output", "implement_from_spec",
+    "rename_across_files", "locate_hidden_bug", "extract_shared_helper", "three_independent_bugs",
+    "add_cli_flag", "sync_docs_after_change",
+)
+
+
+def test_first_release_ships_exactly_the_ten_cases_in_spec_order() -> None:
+    assert tuple(case.case_id for case in LIVE_CASES) == EXPECTED_IDS

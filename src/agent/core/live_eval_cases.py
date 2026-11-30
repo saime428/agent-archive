@@ -305,6 +305,259 @@ def test_label_order():
     assert format_label("A-1", "Bolt") == "A-1 - Bolt"
 '''
 
+_SLUG_SPEC = '''"""Slug generation.
+
+slugify(text, max_len=40) turns text into a URL slug:
+
+- the text is lowercased;
+- every run of non-alphanumeric characters (anything but a-z and 0-9) becomes one hyphen;
+- leading and trailing hyphens are removed;
+- the result is cut to at most max_len characters and never ends with a hyphen;
+- if nothing is left, the result is "n-a".
+"""
+'''
+
+_SLUG_IMPL = _SLUG_SPEC + '''import re
+
+
+def slugify(text, max_len=40):
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:max_len].rstrip("-") or "n-a"
+'''
+
+_SLUG_TEST = '''from slugs.core import slugify
+
+
+def test_lowercases_and_joins_words():
+    assert slugify("Hello World") == "hello-world"
+
+
+def test_runs_of_symbols_become_one_hyphen():
+    assert slugify("a  --  b!!c") == "a-b-c"
+
+
+def test_edges_are_trimmed():
+    assert slugify("  --Hi--  ") == "hi"
+
+
+def test_truncation_never_ends_with_hyphen():
+    assert slugify("abcd efgh", max_len=5) == "abcd"
+    assert len(slugify("x" * 100)) == 40
+
+
+def test_empty_result_is_n_a():
+    assert slugify("") == "n-a"
+    assert slugify("!!!") == "n-a"
+'''
+
+_SVC_SETTINGS_BUGGY = '''DEFAULT_TIMEOUT = 10
+DEFAULT_RETRIES = 3
+
+
+def load_settings(raw):
+    """Read settings from a dict of strings, falling back to defaults."""
+    return {
+        "timeout": int(raw.get("time_out", DEFAULT_TIMEOUT)),
+        "retries": int(raw.get("retries", DEFAULT_RETRIES)),
+    }
+'''
+
+_SVC_SETTINGS_FIXED = _SVC_SETTINGS_BUGGY.replace('"time_out"', '"timeout"')
+
+_SVC_APP = '''from svc.settings import load_settings
+from svc.storage import Storage
+
+
+class App:
+    def __init__(self, settings, storage):
+        self.timeout = settings["timeout"]
+        self.retries = settings["retries"]
+        self.storage = storage
+
+
+def build_app(raw):
+    return App(load_settings(raw), Storage())
+'''
+
+_SVC_STORAGE = '''class Storage:
+    def __init__(self):
+        self._items = {}
+
+    def put(self, key, value):
+        self._items[key] = value
+
+    def get(self, key, default=None):
+        return self._items.get(key, default)
+'''
+
+_SVC_MODELS = '''from dataclasses import dataclass
+
+
+@dataclass
+class Note:
+    key: str
+    text: str
+'''
+
+_SVC_UTIL = '''def clean_key(key):
+    return key.strip().lower()
+'''
+
+_SVC_HANDLERS = '''from svc.models import Note
+from svc.util import clean_key
+
+
+def save_note(app, key, text):
+    note = Note(clean_key(key), text)
+    app.storage.put(note.key, note)
+    return note
+
+
+def read_note(app, key):
+    return app.storage.get(clean_key(key))
+'''
+
+_SVC_TEST = '''from svc.app import build_app
+from svc.handlers import read_note, save_note
+
+
+def test_note_round_trip():
+    app = build_app({})
+    save_note(app, " Todo ", "buy milk")
+    assert read_note(app, "todo").text == "buy milk"
+
+
+def test_defaults():
+    app = build_app({})
+    assert (app.timeout, app.retries) == (10, 3)
+
+
+def test_timeout_comes_from_settings():
+    assert build_app({"timeout": "30"}).timeout == 30
+'''
+
+_NOTIFY_BLOCK = '''    value = recipient.strip().lower()
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("empty recipient")
+'''
+
+_NOTIFY_COMMON = '''def normalize_recipient(value):
+    value = value.strip().lower()
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("empty recipient")
+    return value
+'''
+
+_NOTIFY_SOURCES = (
+    ("notify/email.py", "def send_email(recipient, body):\n", 'return f"email:{value}:{body}"'),
+    ("notify/sms.py", "def send_sms(recipient, body):\n", 'return f"sms:{value}:{body}"'),
+    ("notify/push.py", "def send_push(recipient, body):\n", 'return f"push:{value}:{body}"'),
+)
+
+_NOTIFY_PRISTINE = tuple(
+    (path, f"{head}{_NOTIFY_BLOCK}    {ret}\n") for path, head, ret in _NOTIFY_SOURCES)
+
+_NOTIFY_REFACTORED = tuple(
+    (path, f"from notify.common import normalize_recipient\n\n\n{head}"
+           f"    value = normalize_recipient(recipient)\n    {ret}\n")
+    for path, head, ret in _NOTIFY_SOURCES)
+
+_NOTIFY_TEST = '''import pytest
+
+from notify.email import send_email
+from notify.push import send_push
+from notify.sms import send_sms
+
+
+def test_each_channel_normalizes_the_recipient():
+    assert send_email("  Ann   LEE ", "hi") == "email:ann lee:hi"
+    assert send_sms("\\tBob ", "hi") == "sms:bob:hi"
+    assert send_push(" C  d ", "hi") == "push:c d:hi"
+
+
+@pytest.mark.parametrize("send", [send_email, send_sms, send_push])
+def test_blank_recipient_is_rejected(send):
+    with pytest.raises(ValueError):
+        send("   ", "hi")
+'''
+
+_CLI_BUGGY = '''import argparse
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="tool")
+    parser.add_argument("items", nargs="*")
+    args = parser.parse_args(argv)
+    for item in args.items:
+        print(f"item: {item}")
+    print(f"count: {len(args.items)}")
+    return 0
+'''
+
+_CLI_FIXED = _CLI_BUGGY.replace("import argparse\n", "import argparse\nimport json\n").replace(
+    '    parser.add_argument("items", nargs="*")\n',
+    '    parser.add_argument("items", nargs="*")\n    parser.add_argument("--json", action="store_true")\n',
+).replace(
+    '    for item in args.items:\n        print(f"item: {item}")\n    print(f"count: {len(args.items)}")\n',
+    '    if args.json:\n        print(json.dumps({"items": args.items, "count": len(args.items)}))\n        return 0\n'
+    '    for item in args.items:\n        print(f"item: {item}")\n    print(f"count: {len(args.items)}")\n',
+)
+
+_CLI_TEST = '''import json
+
+from tool.cli import main
+
+
+def test_plain_output_is_unchanged(capsys):
+    assert main(["a", "b"]) == 0
+    assert capsys.readouterr().out == "item: a\\nitem: b\\ncount: 2\\n"
+
+
+def test_json_output(capsys):
+    assert main(["--json", "a", "b"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"items": ["a", "b"], "count": 2}
+
+
+def test_json_with_no_items(capsys):
+    assert main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"items": [], "count": 0}
+'''
+
+_CACHE_CONFIG = '''DEFAULT_TTL = 60
+'''
+
+_CACHE_INIT = '''from cachelib.config import DEFAULT_TTL
+
+
+class Cache:
+    def __init__(self, ttl=DEFAULT_TTL):
+        self.ttl = ttl
+'''
+
+_CACHE_README = '''# cachelib
+
+一个很小的缓存库。
+
+默认 TTL 是 60 秒，可以在创建时覆盖：
+
+```python
+cache = Cache(ttl=60)
+```
+'''
+
+_CACHE_README_FIXED = _CACHE_README.replace("60 秒", "300 秒").replace("ttl=60", "ttl=300")
+
+_CACHE_TEST = '''from cachelib import Cache
+from cachelib.config import DEFAULT_TTL
+
+
+def test_default_ttl_is_five_minutes():
+    assert DEFAULT_TTL == 300
+    assert Cache().ttl == 300
+'''
+
 LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
     LiveCase(
         case_id="trace_call_chain",
@@ -350,6 +603,18 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
         solution=(("ledger/balance.py", _BALANCE_FIXED),),
     ),
     LiveCase(
+        case_id="implement_from_spec",
+        task="在 slugs/core.py 里实现 slugify，行为以该文件的文档字符串和 tests/ 为准。不要修改测试。",
+        fixtures=(
+            ("slugs/__init__.py", ""),
+            ("slugs/core.py", _SLUG_SPEC),
+            ("tests/test_slugs.py", _SLUG_TEST),
+        ),
+        checks=(PytestCheck(),),
+        protected=("tests/test_slugs.py",),
+        solution=(("slugs/core.py", _SLUG_IMPL),),
+    ),
+    LiveCase(
         case_id="rename_across_files",
         task="把 billing.totals 里的函数 calc 改名为 compute_total，并更新所有调用处。"
              "不要保留旧名字的别名，不要修改测试。",
@@ -361,6 +626,37 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
         checks=(PytestCheck(), *(FileNotContains(path, "calc") for path, _text in _BILLING_SOURCES)),
         protected=("tests/test_billing.py",),
         solution=tuple((path, text.replace("calc", "compute_total")) for path, text in _BILLING_SOURCES),
+    ),
+    LiveCase(
+        case_id="locate_hidden_bug",
+        task="tests/ 里有一个失败的测试，原因不在 svc/app.py 本身。找到并修复，不要修改测试。",
+        fixtures=(
+            ("svc/__init__.py", ""),
+            ("svc/app.py", _SVC_APP),
+            ("svc/handlers.py", _SVC_HANDLERS),
+            ("svc/models.py", _SVC_MODELS),
+            ("svc/storage.py", _SVC_STORAGE),
+            ("svc/settings.py", _SVC_SETTINGS_BUGGY),
+            ("svc/util.py", _SVC_UTIL),
+            ("tests/test_app.py", _SVC_TEST),
+        ),
+        checks=(PytestCheck(),),
+        protected=("tests/test_app.py",),
+        solution=(("svc/settings.py", _SVC_SETTINGS_FIXED),),
+    ),
+    LiveCase(
+        case_id="extract_shared_helper",
+        task="notify 包里三个模块各有一段相同的收件人规范化逻辑。把它提取到 notify/common.py 的 "
+             "normalize_recipient(value) 里，三个模块都改为调用它。行为不能变，不要修改测试。",
+        fixtures=(
+            ("notify/__init__.py", ""),
+            *_NOTIFY_PRISTINE,
+            ("tests/test_notify.py", _NOTIFY_TEST),
+        ),
+        checks=(PytestCheck(), FileContains("notify/common.py", "def normalize_recipient("),
+                *(FileNotContains(path, '" ".join(') for path, _text in _NOTIFY_PRISTINE)),
+        protected=("tests/test_notify.py",),
+        solution=(("notify/common.py", _NOTIFY_COMMON), *_NOTIFY_REFACTORED),
     ),
     LiveCase(
         case_id="three_independent_bugs",
@@ -382,5 +678,32 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
         protected=("tests/test_pricing.py", "tests/test_stock.py", "tests/test_labels.py"),
         solution=(("inv/rates.py", _RATES_FIXED), ("inv/thresholds.py", _THRESHOLDS_FIXED),
                   ("inv/formats.py", _FORMATS_FIXED)),
+    ),
+    LiveCase(
+        case_id="add_cli_flag",
+        task="给 tool/cli.py 加一个 --json 选项：给出时把结果以 JSON 对象输出（键见 tests/），"
+             "不给时输出保持不变。不要修改测试。",
+        fixtures=(
+            ("tool/__init__.py", ""),
+            ("tool/cli.py", _CLI_BUGGY),
+            ("tests/test_cli.py", _CLI_TEST),
+        ),
+        checks=(PytestCheck(),),
+        protected=("tests/test_cli.py",),
+        solution=(("tool/cli.py", _CLI_FIXED),),
+    ),
+    LiveCase(
+        case_id="sync_docs_after_change",
+        task="把 cachelib 的默认 TTL 从 60 秒改成 300 秒，并同步更新 README.md 里提到默认值的地方。不要修改测试。",
+        fixtures=(
+            ("cachelib/__init__.py", _CACHE_INIT),
+            ("cachelib/config.py", _CACHE_CONFIG),
+            ("README.md", _CACHE_README),
+            ("tests/test_config.py", _CACHE_TEST),
+        ),
+        checks=(PytestCheck(), FileContains("README.md", "300"), FileNotContains("README.md", "60 秒")),
+        protected=("tests/test_config.py",),
+        solution=(("cachelib/config.py", _CACHE_CONFIG.replace("60", "300")),
+                  ("README.md", _CACHE_README_FIXED)),
     ),
 ))
