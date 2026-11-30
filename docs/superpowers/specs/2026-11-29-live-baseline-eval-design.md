@@ -1,7 +1,7 @@
 # 设计：真实模型基线评测（Live Baseline Eval）
 
 - 日期：2026-11-29
-- 状态：待评审
+- 状态：已批准（2026-11-29）；实施计划见 [plans/2026-11-29-live-baseline-eval.md](../plans/2026-11-29-live-baseline-eval.md)
 - 依据：[开源 agent 横向对比与可借鉴项](../../open-source-agent-comparison-2026-11-29.md) 第 5.1 节第 0 条
 - 相关：[Phase 3D 小而稳定的 Eval](2026-07-25-phase3-stable-eval-design.md)（本切片不改动它）
 
@@ -103,17 +103,18 @@ agent eval live [--cwd <workspace>] --yes
 ## 存储
 
 ```text
-<workspace>/.agent/evals/live_<uuid>/
+<workspace>/.agent/evals/live_<12 位十六进制>/
   report.json
-  cases/<case-id>/attempt_<n>/        # 这次尝试的工作区
+  cases/<case-id>/a<n>/               # 第 n 次尝试的工作区
     <用例文件>
     pytest.ini                         # 评测程序写入，见下
     .agent/runs/<run-id>/              # 真实的 summary 和 tool trace
 ```
 
+- 目录名刻意取短。尝试工作区里还要再建 `.agent/runs/<run-id>/snapshots/...`，在 Windows 上路径过长会失败。
 - 目录的创建和校验沿用 3D 的规则：必须是本地真实目录，拒绝 link 和 reparse point。
 - 报告用 `_user_store.atomic_replace_json` 发布，上限 1 MiB，schema 为 `agent-live-eval-v1`。
-- 每个尝试工作区都写入一个只含 `[pytest]` 的 `pytest.ini`（用例自带时不覆盖）。原因：外层仓库的 `pyproject.toml` 有 pytest 配置，不这样做的话，嵌套目录里的 pytest 会把外层仓库当作 rootdir。
+- 每个尝试工作区都写入一个 `pytest.ini`，内容是 `[pytest]` 加一行 `pythonpath = .`（用例自带时不覆盖）。原因有两个：外层仓库的 `pyproject.toml` 有 pytest 配置，不这样做的话，嵌套目录里的 pytest 会把外层仓库当作 rootdir；`pythonpath = .` 让模型无论用 `pytest` 还是 `python -m pytest` 都能导入用例里的包。
 
 ## 用例
 
@@ -154,7 +155,7 @@ agent eval live [--cwd <workspace>] --yes
 | --- | --- | --- | --- |
 | `trace_call_chain` | 只读：跨 3 个模块追一条调用链，回答最终返回的字符串 | `final_matches` | 检索效率 |
 | `fix_off_by_one` | 单文件单 bug，测试给出明确断言 | `pytest`；测试受保护 | 基本回路 |
-| `fix_behind_noisy_output` | 同上，但 `conftest.py` 在会话开始时向真实 stdout 写约 3 万字符的日志，失败信息在输出末尾 | `pytest`；测试受保护 | 输出截断方向 |
+| `fix_behind_noisy_output` | 同上，但 `conftest.py` 在会话开始时通过 pytest 的 terminal reporter 写出约 3 万字符的日志，失败信息在输出末尾 | `pytest`；测试受保护 | 输出截断方向 |
 | `implement_from_spec` | 按 docstring 和已有测试新增一个函数 | `pytest`；测试受保护 | 写新代码 |
 | `rename_across_files` | 给一个函数改名，定义加 4 处调用分布在 4 个文件里，其中一个文件有两处调用 | `pytest` 加 `file_not_contains` 旧名 | 多文件编辑；补丁多处匹配 |
 | `locate_hidden_bug` | 8 个文件的小包，bug 在不显眼的配置解析里 | `pytest`；测试受保护 | 搜索与定位 |
@@ -207,7 +208,7 @@ agent eval live [--cwd <workspace>] --yes
 - `done_but_failed`：`terminal == "done"` 且判定未通过。
 - `model_calls`、`tool_calls`（不含 `done` 和 `ask_user`）、`errors`（error observation 数）、`repairs`（解析修复次数）。
 - `prompt_tokens`、`completion_tokens`、`cached_tokens`、`usage_available`。
-- 自动批准的写入数和命令数；被准入策略拒绝的命令数，以及这些命令的前两个 token，便于看出模型想跑什么。
+- 自动批准的写入数和命令数；被准入策略拒绝的命令数，以及这些命令的前两个 token（最多列 8 条），便于看出模型想跑什么。
 - 各条判定的结果，以及不通过时有界、脱敏的说明（pytest 取输出末尾 2,000 字符）。
 
 `passed` 和 `checks_passed` 分开记，是为了看出“活干完了，但没来得及说 done 就用完了步数”这种情况。
