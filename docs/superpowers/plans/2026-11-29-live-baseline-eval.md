@@ -1216,6 +1216,43 @@ Re-run with --yes to proceed.
 6. 结束后依次输出：每个用例一行 `case: <case_id>\tpassed: <p>/<n>\tchecks_passed: <c>/<n>`；一行汇总，以 `live eval: attempts: <n> passed: <p>` 开头，后面是 `checks_passed`、`done_but_failed`、`model_calls`、`prompt_tokens`、`cached_tokens`、`cache_hit`（百分比或 `-`）、`duration_ms`；一行 `terminals: <terminal>=<count> ...`；中止时一行 `aborted: <原因>`；最后一行 `report: <相对工作区的 POSIX 路径>`。
 7. `report.aborted` 非空时退出 1，否则退出 0。
 
+**任务 6 评审后带入的要求，和上面的步骤一起实现：**
+
+- **进度行不得因控制台编码而抛异常。** 每次尝试的那一行由 `_live_attempt_line(attempt: AttemptResult) -> str` 生成，返回值必须是纯 ASCII：`detail` 里的非 ASCII 字符用 `backslashreplace` 转义。中文 Windows 的 GBK 控制台编码不了某些字符，而进度回调抛异常会打断评测。
+- **意外异常要有交代。** `run_live_eval` 抛出 `LivePreflightError`、`LiveEvalError` 以外的 `Exception` 时，打印一行 `live eval failed: <有界文本>` 和一行 `partial report, if any: .agent/evals/live_*/report.json`，退出 1，不出现 traceback。这条路径留下的报告里 `aborted` 是 `error`。
+- **计划输出里的用例数**按 `--only` 过滤之后计算，和报告头 `cases` 的长度一致。
+- `cli.py` 用 `from agent.core.live_eval import ...` 按名字导入 `run_live_eval`，测试会用 `monkeypatch.setattr("agent.cli.run_live_eval", ...)` 替换它。
+
+对应的测试，追加到 `tests/test_live_eval.py` 的 CLI 测试之后：
+
+```python
+def test_cli_progress_line_is_ascii_even_when_the_detail_is_not(tmp_path: Path) -> None:
+    import dataclasses
+
+    import agent.cli as cli
+
+    attempt = dataclasses.replace(_eval(tmp_path, []).attempts[0], failure_detail="输出 ✓ 失败")
+    line = cli._live_attempt_line(attempt)
+    assert line.isascii()
+    assert line.startswith("note\tattempt: 1\tterminal: done\tpassed: false")
+    assert "detail: " in line and "\\u2713" in line
+
+
+def test_cli_turns_an_unexpected_failure_into_a_bounded_message(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("something odd happened")
+
+    monkeypatch.setattr("agent.cli.run_live_eval", boom)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
+    assert result.exit_code == 1
+    assert "live eval failed: something odd happened" in result.output
+    assert "partial report, if any: .agent/evals/live_*/report.json" in result.output
+    assert "Traceback" not in result.output
+```
+
 - [ ] **Step 4: 写文档**
 
 - `README.md`：在 `### Run mode for coding tasks` 之后新增 `### Live baseline eval (real model)`。内容包括：这条命令和四个可选参数；它用工作区的有效 provider 和模型，会产生费用；记录哪些指标；报告写到 `.agent/evals/live_<id>/report.json`；它是一把尺子，`agent eval run` 仍是离线门禁；一句读数提示（30 次尝试时通过率的 95% 区间约为正负 18 个百分点）。
