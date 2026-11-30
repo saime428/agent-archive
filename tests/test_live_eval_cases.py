@@ -116,3 +116,26 @@ def test_three_bugs_case_fails_in_every_test_file_when_pristine(tmp_path: Path) 
                          cwd=root, capture_output=True, text=True, timeout=60)
     for name in ("test_pricing.py", "test_stock.py", "test_labels.py"):
         assert f"FAILED tests/{name}" in out.stdout
+
+
+def test_three_bugs_case_rejects_fixes_that_bypass_the_helpers(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "three_independent_bugs")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    pricing = root / "inv" / "pricing.py"
+    stock = root / "inv" / "stock.py"
+    text = pricing.read_text(encoding="utf-8")
+    assert "as_fraction(percent)" in text
+    pricing.write_text(text.replace("as_fraction(percent)", "(percent / 100)"), encoding="utf-8")
+    text = stock.read_text(encoding="utf-8")
+    assert "at_or_below(" in text
+    start = text.index("at_or_below(")
+    end = text.index(")", start) + 1
+    first, second = (part.strip() for part in text[start + len("at_or_below("):end - 1].split(","))
+    stock.write_text(text[:start] + f"({first} <= {second})" + text[end:], encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert result.protected_violation is None
+    failed = [outcome.name for outcome in result.checks if not outcome.passed]
+    assert "file_contains:inv/pricing.py" in failed and "file_contains:inv/stock.py" in failed
+    assert result.checks_passed is False
