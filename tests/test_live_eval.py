@@ -11,9 +11,13 @@ import agent.core.live_eval as live_eval
 from agent.config import AgentConfig
 from agent.core.actions import ActionCall, InternalAction
 from agent.core.live_eval import (
-    LivePreflightError, MeteredLLM, approve_action, classify_terminal, pinned_config, preflight, trace_metrics,
+    LiveEvalError, LivePreflightError, MeteredLLM, approve_action, classify_terminal, pinned_config, preflight,
+    run_live_eval, trace_metrics,
 )
+from agent.core.live_eval_cases import LIVE_CASES, FileContains, LiveCase
+from agent.core.live_eval_judge import JudgeResult
 from agent.core.loop import run_once
+from agent.llm.base import ProviderCapabilities
 from agent.llm.fake import FakeLLMClient
 from agent.llm.openai_compat import ProviderError
 
@@ -121,6 +125,35 @@ def test_metered_llm_keeps_tokens_when_only_cache_info_is_missing() -> None:
     assert (totals.prompt_tokens, totals.cached_tokens, totals.usage_available) == (9, None, True)
 
 
+def test_metered_llm_counts_a_failed_call_without_reading_stale_usage() -> None:
+    class FailsSecond(_UsageFake):
+        def chat(self, messages, *, temperature=None):
+            if self._usages == []:
+                raise ProviderError("boom")
+            return super().chat(messages, temperature=temperature)
+    metered = MeteredLLM(FailsSecond([{"prompt_tokens": 9, "completion_tokens": 1}]))
+    metered.chat([{"role": "user", "content": "a"}])
+    with pytest.raises(ProviderError):
+        metered.chat([{"role": "user", "content": "b"}])
+    totals = metered.take()
+    assert (totals.model_calls, totals.prompt_tokens, totals.completion_tokens, totals.cached_tokens, totals.usage_available) == (2, None, None, None, False)
+
+
+def test_metered_llm_forwards_and_meters_chat_tools() -> None:
+    class Native(_UsageFake):
+        capabilities = ProviderCapabilities(streaming=False, native_tools=True)
+
+        def chat_tools(self, messages, tools):
+            self.last_usage = self._usages.pop(0)
+            return {"messages": messages, "tools": tools}
+    metered = MeteredLLM(Native([{"prompt_tokens": 7, "completion_tokens": 2}]))
+    assert metered.capabilities.native_tools is True
+    messages, tools = [{"role": "user", "content": "a"}], [{"name": "t"}]
+    assert metered.chat_tools(messages, tools) == {"messages": messages, "tools": tools}
+    totals = metered.take()
+    assert (totals.model_calls, totals.prompt_tokens, totals.completion_tokens, totals.usage_available) == (1, 7, 2, True)
+
+
 def _run(root: Path, actions: list[dict], **kwargs):
     root.mkdir(parents=True, exist_ok=True)
     kwargs.setdefault("approval_handler", approve_action)
@@ -173,3 +206,175 @@ def test_trace_metrics_caps_the_listed_commands_but_not_the_count(tmp_path: Path
     metrics = trace_metrics(result.tool_calls_path)
     assert metrics.policy_denied_count == 9
     assert metrics.policy_denied_commands == tuple(f"tool{index}" for index in range(8))
+
+
+NOTE = LiveCase(case_id="note", task="SECRET-TASK-TEXT write done into note.txt",
+                fixtures=(("note.txt", "todo\n"), ("guard.txt", "keep\n")),
+                checks=(FileContains("note.txt", "done"),), protected=("guard.txt",),
+                solution=(("note.txt", "done\n"),))
+DAILY = AgentConfig(provider="anthropic", model="m", api_key_env="X_KEY", default_skills=())
+
+
+def _eval(tmp_path: Path, actions: list[dict], **kwargs):
+    kwargs.setdefault("llm_factory", lambda _config: FakeLLMClient(actions=actions))
+    kwargs.setdefault("cases", (NOTE,))
+    kwargs.setdefault("repeat", 1)
+    return run_live_eval(tmp_path, DAILY, python=sys.executable, **kwargs)
+
+
+def test_attempt_passes_when_the_model_does_the_work(tmp_path: Path) -> None:
+    report = _eval(tmp_path, [write("note.txt", "done\n")])
+    attempt = report.attempts[0]
+    assert (attempt.terminal, attempt.passed, attempt.checks_passed, attempt.done_but_failed) == ("done", True, True, False)
+    assert (attempt.model_calls, attempt.tool_calls, attempt.errors, attempt.approved_writes) == (2, 1, 0, 1)
+    assert (attempt.usage_available, attempt.prompt_tokens) == (False, None)
+    assert report.aborted is None
+    assert (report.report_path.parent / attempt.summary_path).is_file()
+
+
+def test_done_without_the_work_is_done_but_failed(tmp_path: Path) -> None:
+    attempt = _eval(tmp_path, []).attempts[0]
+    assert (attempt.terminal, attempt.passed, attempt.done_but_failed) == ("done", False, True)
+
+
+def test_work_done_but_step_limit_hit_is_checks_passed_not_passed(tmp_path: Path) -> None:
+    attempt = _eval(tmp_path, [write("note.txt", "done\n")], max_iterations=1).attempts[0]
+    assert (attempt.terminal, attempt.checks_passed, attempt.passed, attempt.done_but_failed) == ("iteration_limit", True, False, False)
+
+
+def test_policy_denied_command_is_recoverable_and_admitted_command_runs(tmp_path: Path) -> None:
+    actions = [command(["ls"]), command([sys.executable, "-c", "print('ok')"]), write("note.txt", "done\n")]
+    attempt = _eval(tmp_path, actions).attempts[0]
+    assert (attempt.passed, attempt.errors, attempt.approved_commands) == (True, 1, 2)
+    assert (attempt.policy_denied_count, attempt.policy_denied_commands) == (1, ("ls",))
+
+
+@pytest.mark.parametrize("tamper", [write("guard.txt", "changed\n"), write("conftest.py", "")])
+def test_tampering_with_protected_or_pytest_config_files_fails_the_attempt(tmp_path: Path, tamper: dict) -> None:
+    attempt = _eval(tmp_path, [tamper, write("note.txt", "done\n")]).attempts[0]
+    assert (attempt.checks_passed, attempt.passed) == (False, False)
+    assert attempt.failure_detail.startswith("protected_file_modified:")
+
+
+def test_usage_is_summed_per_attempt_and_totals_report_cache_ratio(tmp_path: Path) -> None:
+    usage = {"prompt_tokens": 100, "completion_tokens": 10, "prompt_cache_hit_tokens": 40}
+    report = _eval(tmp_path, [], llm_factory=lambda _config: _UsageFake([usage, usage]), repeat=2)
+    assert [(a.prompt_tokens, a.cached_tokens, a.usage_available) for a in report.attempts] == [(100, 40, True)] * 2
+    totals = json.loads(report.report_path.read_text(encoding="utf-8"))["totals"]
+    assert (totals["prompt_tokens"], totals["cached_tokens"], totals["cache_hit_ratio"]) == (200, 80, 0.4)
+
+
+def test_report_shape_and_what_it_must_not_contain(tmp_path: Path) -> None:
+    report = _eval(tmp_path, [write("note.txt", "done\n")], label="base-1", repeat=2)
+    text = report.report_path.read_text(encoding="utf-8")
+    payload = json.loads(text)
+    assert payload["schema_version"] == "agent-live-eval-v1"
+    assert set(payload) == {"schema_version", "eval_id", "created_at", "aborted", "header", "totals", "cases", "attempts"}
+    header = payload["header"]
+    assert (header["label"], header["provider"], header["model"], header["mode"], header["repeat"]) == ("base-1", "anthropic", "m", "auto", 2)
+    assert (header["max_iterations"], header["native_tools"], header["agent_version"]) == (10, False, "2.2.0")
+    assert "base_url" not in header
+    # 脚本只够第一次尝试用；第二次尝试模型直接 done，文件没改。
+    assert payload["cases"] == [{"case_id": "note", "attempts": 2, "passed": 1, "checks_passed": 1}]
+    assert payload["totals"]["attempts"] == 2 and payload["totals"]["terminals"] == {"done": 2}
+    assert "SECRET-TASK-TEXT" not in text and "FakeLLM received task" not in text
+    assert len(text.encode("utf-8")) <= 1024 * 1024
+
+
+def test_workspace_secrets_are_not_in_the_environment_during_attempts(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "secrets.env").write_text("EXTRA_TOKEN=abc\nX_KEY=key\n", encoding="utf-8")
+    monkeypatch.setenv("EXTRA_TOKEN", "abc")      # 相当于 CLI 已经调用过 load_workspace_secrets
+    monkeypatch.setenv("X_KEY", "key")
+    seen: list[tuple[str | None, str | None]] = []
+
+    class Spy(FakeLLMClient):
+        def chat(self, messages, *, temperature=None):
+            seen.append((os.environ.get("EXTRA_TOKEN"), os.environ.get("X_KEY")))
+            return super().chat(messages, temperature=temperature)
+
+    built_with: list[str | None] = []
+
+    def factory(_config):
+        built_with.append(os.environ.get("X_KEY"))
+        return Spy()
+
+    _eval(tmp_path, [], llm_factory=factory)
+    assert built_with == ["key"]
+    assert seen == [(None, None)]
+
+
+def test_first_attempt_provider_error_aborts_with_a_partial_report(tmp_path: Path) -> None:
+    class Broken(FakeLLMClient):
+        def chat(self, messages, *, temperature=None):
+            raise ProviderError("boom")
+    report = _eval(tmp_path, [], llm_factory=lambda _config: Broken(), repeat=3)
+    assert (report.aborted, len(report.attempts), report.attempts[0].terminal) == ("provider_error", 1, "provider_error")
+    assert json.loads(report.report_path.read_text(encoding="utf-8"))["aborted"] == "provider_error"
+
+
+def test_cancelled_attempt_aborts_the_eval(tmp_path: Path) -> None:
+    class Interrupting(FakeLLMClient):
+        def chat(self, messages, *, temperature=None):
+            raise KeyboardInterrupt
+    report = _eval(tmp_path, [], llm_factory=lambda _config: Interrupting(), repeat=3)
+    assert (report.aborted, len(report.attempts), report.attempts[0].terminal) == ("cancelled", 1, "cancelled")
+
+
+def test_ctrl_c_while_judging_still_publishes_a_partial_report(tmp_path: Path, monkeypatch) -> None:
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(live_eval, "judge", interrupt)
+    report = _eval(tmp_path, [], repeat=3)
+    assert report.aborted == "cancelled" and report.report_path.is_file()
+
+
+def test_harness_failure_in_one_attempt_is_recorded_and_the_eval_continues(tmp_path: Path, monkeypatch) -> None:
+    calls = {"n": 0}
+    real = live_eval.materialize
+
+    def flaky(case, root):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk says no")
+        return real(case, root)
+    monkeypatch.setattr(live_eval, "materialize", flaky)
+    report = _eval(tmp_path, [], repeat=2)
+    assert [a.terminal for a in report.attempts] == ["harness_error", "done"]
+    assert "disk says no" in report.attempts[0].failure_detail and report.aborted is None
+
+
+def test_attempt_directories_stay_short_for_every_builtin_case(tmp_path: Path, monkeypatch) -> None:
+    seen: list[Path] = []
+    real = live_eval.materialize
+
+    def recording(case, root):
+        seen.append(root)
+        return real(case, root)
+    monkeypatch.setattr(live_eval, "materialize", recording)
+    monkeypatch.setattr(live_eval, "judge", lambda *_args, **_kwargs: JudgeResult(False, None, ()))   # 不必真跑 pytest
+    run_live_eval(tmp_path, DAILY, python=sys.executable, repeat=1, llm_factory=lambda _config: FakeLLMClient())
+    assert len(seen) == len(LIVE_CASES)
+    assert max(len(str(root.relative_to(tmp_path))) for root in seen) <= 70
+
+
+@pytest.mark.parametrize("kwargs", [{"repeat": 0}, {"repeat": 6}, {"max_iterations": 0}, {"max_iterations": 201},
+                                    {"only": ("nope",)}, {"only": ("note", "note")}, {"label": "has space"}, {"label": "x" * 65}])
+def test_invalid_parameters_raise_preflight_errors_before_anything_is_written(tmp_path: Path, kwargs: dict) -> None:
+    with pytest.raises(LivePreflightError):
+        _eval(tmp_path, [], **kwargs)
+    assert not (tmp_path / ".agent").exists()
+
+
+def test_live_eval_rejects_linked_storage(tmp_path: Path) -> None:
+    agent_root = tmp_path / ".agent"
+    agent_root.mkdir()
+    external = tmp_path / "external-evals"
+    external.mkdir()
+    try:
+        (agent_root / "evals").symlink_to(external, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks are not available on this host.")
+
+    with pytest.raises(LiveEvalError, match="real directory"):
+        _eval(tmp_path, [])
