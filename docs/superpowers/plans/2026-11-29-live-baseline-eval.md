@@ -19,7 +19,7 @@
 - 版本号保持 `2.2.0`（`tests/test_docs.py` 锁定了它）；CHANGELOG 写进 `## Unreleased`。
 - CLI 输出用英文，和现有命令一致；文档里的说明按各文件现有语言。
 - 提交信息用 conventional commits，不加任何 `Co-Authored-By` 或工具署名行。
-- 跑测试用装了 dev 依赖的解释器。本机 PATH 上的 `python` 可能是 WindowsApps 的占位程序，用 miniconda3 的 python。
+- 跑测试用仓库自带 venv 的解释器并设置 `PYTHONPATH=src`：`.venv\Scripts\python.exe -m pytest ...`。计划里写作 `python -m pytest` 的命令都按这个执行。不要用 miniconda 的 python（没装 `agent` 包，会让另起子进程的测试失败），也不要用 PATH 上的 `python`（本机指向 WindowsApps 的占位程序）。
 - 从 `agent.core.eval` 复用现有辅助函数时直接导入下划线名字（`_prepare_eval_directory`、`_safe_relative_path`、`_case_path`、`_safe_detail`、`_duration_ms`、`_exception_text`），不移动它们。
 
 ## Review Focus
