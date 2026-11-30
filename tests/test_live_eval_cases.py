@@ -193,3 +193,52 @@ def test_sync_docs_readme_presents_its_example_as_the_default_value() -> None:
     assert "60 秒" in readme and "Cache(ttl=60)" in readme
     assert "覆盖" not in readme
     assert "等价于" in readme
+
+
+def _case(case_id: str) -> LiveCase:
+    return next(case for case in LIVE_CASES if case.case_id == case_id)
+
+
+@pytest.mark.parametrize("body", [
+    'import re\n\n\ndef slugify(text, max_len=40):\n'
+    '    slug = re.sub(r"\\W+", "-", text.lower()).strip("-")\n'
+    '    return slug[:max_len].rstrip("-") or "n-a"\n',
+    'def slugify(text, max_len=40):\n'
+    '    chars = [c if c.isalnum() else "-" for c in text.lower()]\n'
+    '    slug = "-".join(part for part in "".join(chars).split("-") if part)\n'
+    '    return slug[:max_len].rstrip("-") or "n-a"\n',
+], ids=["W-plus", "isalnum"])
+def test_slug_case_rejects_unicode_aware_word_matching(tmp_path: Path, body: str) -> None:
+    case = _case("implement_from_spec")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    apply_files(root, (("slugs/core.py", body),))
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert result.protected_violation is None
+    assert result.checks_passed is False
+    apply_files(root, case.solution)
+    assert judge(case, root, state, python=sys.executable, final=None).checks_passed is True
+
+
+def test_hidden_bug_test_file_does_not_point_at_settings() -> None:
+    case = _case("locate_hidden_bug")
+    assert "settings" not in dict(case.fixtures)["tests/test_app.py"]
+    assert "def test_custom_timeout" in dict(case.fixtures)["tests/test_app.py"]
+    assert "svc/app.py" not in case.protected
+
+
+def test_sync_docs_case_allows_a_migration_note_but_not_the_old_default_sentence(tmp_path: Path) -> None:
+    case = _case("sync_docs_after_change")
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    apply_files(root, case.solution)
+    readme = root / "README.md"
+    fixed = readme.read_text(encoding="utf-8")
+    readme.write_text(fixed + "\n原来是 60 秒，升级后请检查依赖旧默认值的代码。\n", encoding="utf-8")
+    assert judge(case, root, state, python=sys.executable, final=None).checks_passed is True
+    readme.write_text(fixed + "\n默认 TTL 是 60 秒\n", encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert "file_not_contains:README.md" in [outcome.name for outcome in result.checks if not outcome.passed]
+    assert result.checks_passed is False

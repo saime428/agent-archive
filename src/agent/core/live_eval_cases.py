@@ -348,6 +348,10 @@ def test_truncation_never_ends_with_hyphen():
 def test_empty_result_is_n_a():
     assert slugify("") == "n-a"
     assert slugify("!!!") == "n-a"
+
+
+def test_only_ascii_letters_and_digits_are_kept():
+    assert slugify("snake_case é") == "snake-case"
 '''
 
 _SVC_SETTINGS_BUGGY = '''DEFAULT_TIMEOUT = 10
@@ -432,7 +436,7 @@ def test_defaults():
     assert (app.timeout, app.retries) == (10, 3)
 
 
-def test_timeout_comes_from_settings():
+def test_custom_timeout():
     assert build_app({"timeout": "30"}).timeout == 30
 '''
 
@@ -702,7 +706,7 @@ LIVE_CASES: tuple[LiveCase, ...] = validated_live_cases((
             ("README.md", _CACHE_README),
             ("tests/test_config.py", _CACHE_TEST),
         ),
-        checks=(PytestCheck(), FileContains("README.md", "300"), FileNotContains("README.md", "60 秒"),
+        checks=(PytestCheck(), FileContains("README.md", "300"), FileNotContains("README.md", "默认 TTL 是 60 秒"),
                 FileNotContains("README.md", "ttl=60")),
         protected=("tests/test_config.py",),
         solution=(("cachelib/config.py", _CACHE_CONFIG.replace("60", "300")),
