@@ -37,4 +37,5 @@
 - [code-review-2026-07-12.md](code-review-2026-07-12.md) — 历史代码审查记录
 - [agent-interview-summary.md](agent-interview-summary.md) — 访谈式项目介绍（早于 v1.0，仅作背景）
 - [qunt-crux-research-2026-07-22.md](qunt-crux-research-2026-07-22.md) — 研究笔记
+- [open-source-agent-comparison-2026-11-29.md](open-source-agent-comparison-2026-11-29.md) — 13 个开源 agent 的源码级横向对比与可借鉴清单
 - `agent-handoff-*.md` — 各轮会话交接记录
