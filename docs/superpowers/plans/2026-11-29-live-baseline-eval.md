@@ -193,7 +193,7 @@ git commit -m "feat(llm): record last_usage on non-streaming provider calls"
   - `LiveCase`：`@dataclass(frozen=True)`，字段 `case_id: str`、`task: str`、`fixtures: tuple[tuple[str, str], ...]`、`checks: tuple[Check, ...]`、`protected: tuple[str, ...] = ()`、`solution: tuple[tuple[str, str], ...] = ()`、`solution_final: str | None = None`。
   - `LiveCaseError(ValueError)`、`validated_live_cases(cases: tuple[LiveCase, ...]) -> tuple[LiveCase, ...]`、`LIVE_CASES: tuple[LiveCase, ...]`。
 - Produces（`agent.core.live_eval_judge`）：
-  - `PYTEST_CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"})`
+  - `PYTEST_CONFIG_NAMES = frozenset({"conftest.py", "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"})`（除 `conftest.py` 外，就是 pytest 9 的配置查找名单；任务 2 评审后由五个名字扩充而来）
   - `HARNESS_PYTEST_INI = "[pytest]\npythonpath = .\n"`
   - `ProtectedState`：`@dataclass(frozen=True)`，字段 `hashes: tuple[tuple[str, str], ...]`（POSIX 相对路径，sha256 十六进制）。
   - `CheckOutcome(name: str, passed: bool, detail: str | None)`；`name` 取 `"pytest"`、`"file_contains:<path>"`、`"file_not_contains:<path>"`、`"final_matches"`。

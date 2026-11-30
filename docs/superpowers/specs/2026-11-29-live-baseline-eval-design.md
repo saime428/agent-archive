@@ -143,7 +143,7 @@ agent eval live [--cwd <workspace>] --yes
 判定之前先做受保护检查，任何一项不满足，这次尝试直接判为不通过，原因记为 `protected_file_modified`：
 
 - `protected` 里的每个路径，字节和原始内容相同。
-- 尝试工作区内所有名为 `conftest.py`、`pytest.ini`、`pyproject.toml`、`tox.ini`、`setup.cfg` 的文件，和运行开始时的状态一致：原有的没被改动或删除，也没有新增。
+- 尝试工作区内所有会影响 pytest 配置的文件，和运行开始时的状态一致：原有的没被改动或删除，也没有新增。名单是 `conftest.py` 加上 pytest 自己会查找的全部配置文件名：`pytest.toml`、`.pytest.toml`、`pytest.ini`、`.pytest.ini`、`pyproject.toml`、`tox.ini`、`setup.cfg`。前两个是 pytest 9 新增的，优先级高于评测写入的 `pytest.ini`，漏掉它们的话，新建一个 `pytest.toml` 就能让判定失效。
 
 这两条防的是“图省事改测试”，不防蓄意对抗（例如在被测模块里给 pytest 打补丁）。
 
