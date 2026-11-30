@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import agent
 import agent.core.live_eval as live_eval
 from agent.config import AgentConfig
 from agent.core.actions import ActionCall, InternalAction
@@ -272,7 +273,7 @@ def test_report_shape_and_what_it_must_not_contain(tmp_path: Path) -> None:
     assert set(payload) == {"schema_version", "eval_id", "created_at", "aborted", "header", "totals", "cases", "attempts"}
     header = payload["header"]
     assert (header["label"], header["provider"], header["model"], header["mode"], header["repeat"]) == ("base-1", "anthropic", "m", "auto", 2)
-    assert (header["max_iterations"], header["native_tools"], header["agent_version"]) == (10, False, "2.2.0")
+    assert (header["max_iterations"], header["native_tools"], header["agent_version"]) == (10, False, agent.__version__)
     assert "base_url" not in header
     # 脚本只够第一次尝试用；第二次尝试模型直接 done，文件没改。
     assert payload["cases"] == [{"case_id": "note", "attempts": 2, "passed": 1, "checks_passed": 1}]
@@ -373,6 +374,103 @@ def test_client_construction_failure_is_a_preflight_error_and_writes_nothing(tmp
     with pytest.raises(LivePreflightError, match="Could not create the provider client: Provider base_url is required"):
         _eval(tmp_path, [], llm_factory=broken_factory)
     assert not (tmp_path / ".agent").exists()
+
+
+def test_trace_failure_is_a_harness_error_that_keeps_the_run_record(tmp_path: Path, monkeypatch) -> None:
+    calls = {"n": 0}
+    real = live_eval.trace_metrics
+
+    def flaky(path):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("trace unreadable")
+        return real(path)
+
+    monkeypatch.setattr(live_eval, "trace_metrics", flaky)
+    report = _eval(tmp_path, [write("note.txt", "done\n")], repeat=2)
+    first, second = report.attempts
+    assert first.terminal == "harness_error" and "trace unreadable" in first.failure_detail
+    assert first.run_id and (report.report_path.parent / first.summary_path).is_file()
+    assert first.model_calls == 2
+    assert second.terminal == "done" and report.aborted is None
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("git exploded"), AttributeError("no stdout")])
+def test_code_revision_failure_never_loses_the_report(tmp_path: Path, monkeypatch, failure) -> None:
+    real_run = live_eval.subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if argv and argv[0] == "git":
+            raise failure
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(live_eval.subprocess, "run", fake_run)
+    report = _eval(tmp_path, [write("note.txt", "done\n")])
+    payload = json.loads(report.report_path.read_text(encoding="utf-8"))
+    assert payload["header"]["code_revision"] is None and payload["header"]["code_dirty"] is None
+    assert payload["attempts"][0]["passed"] is True
+
+
+def test_code_revision_is_taken_before_the_first_attempt(tmp_path: Path, monkeypatch) -> None:
+    order: list[str] = []
+    real_run = live_eval.subprocess.run
+    real_materialize = live_eval.materialize
+
+    def fake_run(argv, *args, **kwargs):
+        if argv and argv[0] == "git":
+            order.append("git")
+        return real_run(argv, *args, **kwargs)
+
+    def recording(case, root):
+        order.append("materialize")
+        return real_materialize(case, root)
+
+    monkeypatch.setattr(live_eval.subprocess, "run", fake_run)
+    monkeypatch.setattr(live_eval, "materialize", recording)
+    _eval(tmp_path, [])
+    assert order[:1] == ["git"] and "materialize" in order
+    assert "git" not in order[order.index("materialize"):]
+
+
+def test_report_is_published_even_when_the_attempt_callback_raises(tmp_path: Path) -> None:
+    def boom(_attempt):
+        raise UnicodeEncodeError("gbk", "x", 0, 1, "cannot encode")
+
+    with pytest.raises(UnicodeEncodeError):
+        _eval(tmp_path, [write("note.txt", "done\n")], on_attempt=boom)
+    reports = list((tmp_path / ".agent" / "evals").glob("live_*/report.json"))
+    assert len(reports) == 1
+    assert len(json.loads(reports[0].read_text(encoding="utf-8"))["attempts"]) == 1
+
+
+def test_unreadable_secrets_file_is_a_preflight_error_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:
+    from agent.config import ConfigError
+
+    def unreadable(_workspace):
+        raise ConfigError("Could not read secrets file.")
+
+    monkeypatch.setattr(live_eval, "workspace_secret_keys", unreadable)
+    with pytest.raises(LivePreflightError, match="secrets"):
+        _eval(tmp_path, [])
+    assert not (tmp_path / ".agent").exists()
+
+
+def test_token_totals_ignore_attempts_that_made_no_model_call(tmp_path: Path, monkeypatch) -> None:
+    usage = {"prompt_tokens": 100, "completion_tokens": 10, "prompt_cache_hit_tokens": 40}
+    calls = {"n": 0}
+    real = live_eval.materialize
+
+    def flaky(case, root):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk says no")
+        return real(case, root)
+
+    monkeypatch.setattr(live_eval, "materialize", flaky)
+    report = _eval(tmp_path, [], llm_factory=lambda _config: _UsageFake([usage]), repeat=2)
+    totals = json.loads(report.report_path.read_text(encoding="utf-8"))["totals"]
+    assert [attempt.model_calls for attempt in report.attempts] == [0, 1]
+    assert (totals["prompt_tokens"], totals["cached_tokens"], totals["cache_hit_ratio"]) == (100, 40, 0.4)
 
 
 def test_live_eval_rejects_linked_storage(tmp_path: Path) -> None:

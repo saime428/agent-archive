@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import agent
 from agent._user_store import UserStoreError, atomic_replace_json
-from agent.config import AgentConfig
+from agent.config import AgentConfig, ConfigError
 from agent.core.actions import InternalAction
 from agent.core.eval import EvalError, _duration_ms, _exception_text, _prepare_eval_directory, _safe_detail
 from agent.core.live_eval_cases import LIVE_CASES, LiveCase, LiveCaseError, validated_live_cases
@@ -263,6 +263,7 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
     approved = {"writes": 0, "commands": 0}
     usage: UsageTotals | None = None
     result: RunResult | None = None
+    summary_path: str | None = None
 
     def handler(action: InternalAction) -> bool:
         ok = approve_action(action)
@@ -280,7 +281,7 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
             approved_writes=approved["writes"], approved_commands=approved["commands"],
             policy_denied_count=0, policy_denied_commands=(), checks=(), failure_detail=None,
             duration_ms=_duration_ms(perf_counter() - started),
-            run_id=result.context.run_id if result else None, summary_path=None,
+            run_id=result.context.run_id if result else None, summary_path=summary_path,
         )
         return AttemptResult(**{**base, **fields})
 
@@ -292,6 +293,7 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
         result = run_once(case.task, llm, cwd=attempt_dir, config=pinned, max_iterations=max_iterations,
                           approval_handler=handler, control=RunControl.with_timeout(ATTEMPT_TIMEOUT_SECONDS))
         usage = llm.take()
+        summary_path = result.summary_path.relative_to(eval_dir).as_posix()
         terminal = classify_terminal(result)
         final = str(result.action.action.args.get("final", "")) if terminal == "done" else None
         judged = judge(case, attempt_dir, state, python=python, final=final)
@@ -308,7 +310,6 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
             policy_denied_commands=metrics.policy_denied_commands,
             checks=judged.checks,
             failure_detail=_failure_detail(judged),
-            summary_path=result.summary_path.relative_to(eval_dir).as_posix(),
         )
         return attempt, [skill.name for skill in result.skills]
     except Exception as exc:
@@ -318,15 +319,18 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
 
 
 def _code_revision() -> tuple[str | None, bool | None]:
+    # Bytes, not text: undecodable git output must not cost the report.
     root = Path(agent.__file__).resolve().parent
     try:
         head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True,
-                              text=True, timeout=10, check=True).stdout.strip()
-        status = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True,
-                                text=True, timeout=10, check=True).stdout
-    except (OSError, subprocess.SubprocessError):
+                              timeout=10, check=True).stdout.strip()
+        status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain"], cwd=root,
+                                capture_output=True, timeout=10, check=True).stdout
+        if not head:
+            return None, None
+        return head.decode("ascii", "replace"), bool(status.strip())
+    except Exception:
         return None, None
-    return (head or None), (bool(status.strip()) if head else None)
 
 
 def run_live_eval(
@@ -346,6 +350,10 @@ def run_live_eval(
     selected = _selected_cases(cases, only, repeat, max_iterations, label)
     started = perf_counter()
     created_at = datetime.now(timezone.utc).isoformat()
+    try:
+        secret_keys = workspace_secret_keys(workspace)
+    except ConfigError as exc:
+        raise LivePreflightError(str(exc)) from exc
     # 2. Build the client while the keys are still in the environment, before anything touches disk.
     pinned = pinned_config(config)
     try:
@@ -361,8 +369,9 @@ def run_live_eval(
     except EvalError as exc:
         raise LiveEvalError(str(exc)) from exc
     # 4. Scrub keys so tools and the judge's pytest cannot read them.
-    for key in (*workspace_secret_keys(workspace), config.api_key_env, config.deepseek_api_key_env):
+    for key in (*secret_keys, config.api_key_env, config.deepseek_api_key_env):
         os.environ.pop(key, None)
+    code_revision, code_dirty = _code_revision()
     # 5-6. Attempts and abort rules.
     attempts: list[AttemptResult] = []
     skills: list[str] | None = None
@@ -384,28 +393,28 @@ def run_live_eval(
                 break
     except KeyboardInterrupt:
         aborted = "cancelled"
-    # 7. Publish on every exit path.
-    code_revision, code_dirty = _code_revision()
-    header = {
-        "label": label,
-        "agent_version": agent.__version__,
-        "code_revision": code_revision,
-        "code_dirty": code_dirty,
-        "provider": pinned.provider,
-        "model": pinned.model,
-        "native_tools": pinned.native_tools and llm.capabilities.native_tools,
-        "mode": pinned.mode,
-        "max_iterations": max_iterations if max_iterations is not None else _mode_max_iterations("auto"),
-        "max_consecutive_errors": pinned.max_consecutive_errors,
-        "skills": skills or [],
-        "repeat": repeat,
-    }
-    report = LiveEvalReport(eval_id, created_at, eval_dir / "report.json", header, tuple(attempts), aborted,
-                            _duration_ms(perf_counter() - started))
-    try:
-        atomic_replace_json(eval_dir, report.report_path, report_record(report), max_bytes=MAX_REPORT_BYTES)
-    except UserStoreError as exc:
-        raise LiveEvalError("Could not publish live eval report.") from exc
+    finally:
+        # 7. Publish on every exit path; any other exception propagates after publishing.
+        header = {
+            "label": label,
+            "agent_version": agent.__version__,
+            "code_revision": code_revision,
+            "code_dirty": code_dirty,
+            "provider": pinned.provider,
+            "model": pinned.model,
+            "native_tools": pinned.native_tools and llm.capabilities.native_tools,
+            "mode": pinned.mode,
+            "max_iterations": max_iterations if max_iterations is not None else _mode_max_iterations("auto"),
+            "max_consecutive_errors": pinned.max_consecutive_errors,
+            "skills": skills or [],
+            "repeat": repeat,
+        }
+        report = LiveEvalReport(eval_id, created_at, eval_dir / "report.json", header, tuple(attempts), aborted,
+                                _duration_ms(perf_counter() - started))
+        try:
+            atomic_replace_json(eval_dir, report.report_path, report_record(report), max_bytes=MAX_REPORT_BYTES)
+        except UserStoreError as exc:
+            raise LiveEvalError("Could not publish live eval report.") from exc
     return report
 
 
@@ -417,8 +426,10 @@ def report_record(report: LiveEvalReport) -> dict[str, Any]:
     attempts = report.attempts
     count = len(attempts)
     passed = sum(a.passed for a in attempts)
-    prompt = _sum_or_none([a.prompt_tokens for a in attempts])
-    cached = _sum_or_none([a.cached_tokens for a in attempts])
+    # An attempt that never reached the model has no usage to miss; don't let it void the token totals.
+    metered = [a for a in attempts if a.model_calls > 0]
+    prompt = _sum_or_none([a.prompt_tokens for a in metered])
+    cached = _sum_or_none([a.cached_tokens for a in metered])
     case_ids = list(dict.fromkeys(a.case_id for a in attempts))
 
     def calls(values: list[int]) -> dict[str, Any]:
@@ -440,7 +451,7 @@ def report_record(report: LiveEvalReport) -> dict[str, Any]:
             "model_calls": calls([a.model_calls for a in attempts]),
             "tool_calls": calls([a.tool_calls for a in attempts]),
             "prompt_tokens": prompt,
-            "completion_tokens": _sum_or_none([a.completion_tokens for a in attempts]),
+            "completion_tokens": _sum_or_none([a.completion_tokens for a in metered]),
             "cached_tokens": cached,
             "cache_hit_ratio": round(cached / prompt, 4) if prompt and cached is not None else None,
             "duration_ms": report.duration_ms,
