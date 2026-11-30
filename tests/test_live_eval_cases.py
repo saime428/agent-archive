@@ -1,0 +1,68 @@
+from __future__ import annotations
+
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from agent.core.live_eval_cases import (
+    LIVE_CASES, FileContains, FinalMatches, LiveCase, LiveCaseError, validated_live_cases,
+)
+from agent.core.live_eval_judge import apply_files, judge, materialize
+
+BASE = LiveCase(case_id="ok", task="do it", fixtures=(("a.txt", "x\n"),),
+                checks=(FileContains("a.txt", "y"),), solution=(("a.txt", "y\n"),))
+
+
+def test_builtin_cases_are_valid_and_unique() -> None:
+    assert validated_live_cases(LIVE_CASES) == LIVE_CASES
+    assert len({case.case_id for case in LIVE_CASES}) == len(LIVE_CASES)
+
+
+@pytest.mark.parametrize("bad", [
+    replace(BASE, case_id="Bad-Id"),
+    replace(BASE, task="  "),
+    replace(BASE, checks=()),
+    replace(BASE, fixtures=(("../a.txt", "x"),)),
+    replace(BASE, fixtures=(("a.txt", "x" * 20_001),)),
+    replace(BASE, fixtures=tuple((f"f{i}.txt", "x") for i in range(11))),
+    replace(BASE, protected=("missing.txt",)),
+    replace(BASE, protected=("a.txt",)),                       # solution 不得改受保护文件
+    replace(BASE, checks=(FinalMatches("("),)),                # 正则不合法
+    replace(BASE, checks=(FinalMatches("x"),), solution=()),   # 只有 FinalMatches 时必须给 solution_final
+])
+def test_invalid_case_definitions_are_rejected(bad: LiveCase) -> None:
+    with pytest.raises(LiveCaseError):
+        validated_live_cases((bad,))
+
+
+def test_duplicate_ids_are_rejected() -> None:
+    with pytest.raises(LiveCaseError):
+        validated_live_cases((BASE, BASE))
+
+
+@pytest.mark.parametrize("case", LIVE_CASES, ids=lambda case: case.case_id)
+def test_case_fails_pristine_and_passes_with_solution(case: LiveCase, tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    state = materialize(case, root)
+    pristine = judge(case, root, state, python=sys.executable, final=None)
+    assert pristine.protected_violation is None
+    assert pristine.checks_passed is False
+    apply_files(root, case.solution)
+    solved = judge(case, root, state, python=sys.executable, final=case.solution_final)
+    assert solved.protected_violation is None
+    assert solved.checks_passed is True, solved.checks
+
+
+def test_trace_call_chain_answer_is_what_the_fixture_computes(tmp_path: Path) -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "trace_call_chain")
+    root = tmp_path / "ws"
+    root.mkdir()
+    materialize(case, root)
+    out = subprocess.run([sys.executable, "-c", "from app.main import entry; print(entry())"],
+                         cwd=root, capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == case.solution_final
+    assert all(case.solution_final not in content for _path, content in case.fixtures)
