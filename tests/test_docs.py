@@ -1225,7 +1225,14 @@ def test_live_baseline_eval_docs_record_the_command_and_the_safety_exception() -
     safety = readme.split("## Safety Model", 1)[1].split("\n## ", 1)[0]
     assert "agent eval live" in safety and "auto-approve" in safety
     assert "any file" in safety and "network" in safety
-    assert "--cwd" in readme.split("### Live baseline eval", 1)[1].split("\n## ", 1)[0]
-    assert "agent eval live" in changelog.split("## 2.2.0", 1)[0]
+    assert "other credentials already in your shell environment are not removed" in safety
+    live = readme.split("### Live baseline eval", 1)[1].split("\n## ", 1)[0]
+    assert "--cwd" in live
+    assert "launching `python` must run `-m pytest`" in live
+    assert "rewritten after every attempt" in live and "`incomplete`" in live
+    assert "only attempts that reported usage" in live and "`usage_attempts`" in live
+    unreleased = changelog.split("## 2.2.0", 1)[0]
+    assert "agent eval live" in unreleased
+    assert "shell 环境里原有的其他凭据不会被移除" in unreleased
     assert "状态：已批准" in spec
     assert (ROOT / "docs" / "superpowers" / "plans" / "2026-11-29-live-baseline-eval.md").is_file()
