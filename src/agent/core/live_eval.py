@@ -346,15 +346,20 @@ def run_live_eval(
     selected = _selected_cases(cases, only, repeat, max_iterations, label)
     started = perf_counter()
     created_at = datetime.now(timezone.utc).isoformat()
-    # 2. Storage.
+    # 2. Build the client while the keys are still in the environment, before anything touches disk.
+    pinned = pinned_config(config)
+    try:
+        llm = MeteredLLM((llm_factory or make_llm)(pinned))
+    except Exception as exc:
+        raise LivePreflightError(
+            f"Could not create the provider client: {_safe_detail(_exception_text(exc))}"
+        ) from exc
+    # 3. Storage.
     eval_id = "live_" + uuid.uuid4().hex[:12]
     try:
         eval_dir = _prepare_eval_directory(workspace.resolve(), eval_id)
     except EvalError as exc:
         raise LiveEvalError(str(exc)) from exc
-    # 3. Build the client while the keys are still in the environment.
-    pinned = pinned_config(config)
-    llm = MeteredLLM((llm_factory or make_llm)(pinned))
     # 4. Scrub keys so tools and the judge's pytest cannot read them.
     for key in (*workspace_secret_keys(workspace), config.api_key_env, config.deepseek_api_key_env):
         os.environ.pop(key, None)

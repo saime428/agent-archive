@@ -366,6 +366,15 @@ def test_invalid_parameters_raise_preflight_errors_before_anything_is_written(tm
     assert not (tmp_path / ".agent").exists()
 
 
+def test_client_construction_failure_is_a_preflight_error_and_writes_nothing(tmp_path: Path) -> None:
+    def broken_factory(_config):
+        raise ProviderError("Provider base_url is required.")
+
+    with pytest.raises(LivePreflightError, match="Could not create the provider client: Provider base_url is required"):
+        _eval(tmp_path, [], llm_factory=broken_factory)
+    assert not (tmp_path / ".agent").exists()
+
+
 def test_live_eval_rejects_linked_storage(tmp_path: Path) -> None:
     agent_root = tmp_path / ".agent"
     agent_root.mkdir()
