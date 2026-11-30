@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 from agent.config import ConfigError
-from agent.secrets import load_workspace_secrets
+from agent.secrets import load_workspace_secrets, workspace_secret_keys
 
 
 def test_load_workspace_secrets_sets_missing_env_without_overwriting(monkeypatch, tmp_path) -> None:
@@ -44,3 +45,12 @@ def test_load_workspace_secrets_reports_invalid_utf8_without_content(tmp_path) -
 
     assert str(exc_info.value) == f"Could not read secrets file {path}."
     assert "secret-value" not in str(exc_info.value)
+
+
+def test_workspace_secret_keys_lists_every_key_the_loader_would_set(tmp_path: Path) -> None:
+    agent_root = tmp_path / ".agent"
+    agent_root.mkdir()
+    (agent_root / "secrets.env").write_text(
+        "# comment\nA_KEY=1\nexport B_KEY='2'\nnot a pair\n =skipped\n", encoding="utf-8")
+    assert workspace_secret_keys(tmp_path) == ("A_KEY", "B_KEY")
+    assert workspace_secret_keys(tmp_path / "missing") == ()

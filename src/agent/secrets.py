@@ -11,6 +11,20 @@ def load_workspace_secrets(workspace: Path) -> Path | None:
     if not path.exists():
         return None
 
+    for key, value in _read_pairs(path):
+        if key not in os.environ:
+            os.environ[key] = value
+    return path
+
+
+def workspace_secret_keys(workspace: Path) -> tuple[str, ...]:
+    path = workspace.resolve() / ".agent" / "secrets.env"
+    if not path.exists():
+        return ()
+    return tuple(dict.fromkeys(key for key, _ in _read_pairs(path)))
+
+
+def _read_pairs(path: Path):
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -24,9 +38,8 @@ def load_workspace_secrets(workspace: Path) -> Path | None:
         key = key.strip()
         if key.startswith("export "):
             key = key.removeprefix("export ").strip()
-        if key and key not in os.environ:
-            os.environ[key] = _unquote(value.strip())
-    return path
+        if key:
+            yield key, _unquote(value.strip())
 
 
 def _unquote(value: str) -> str:
