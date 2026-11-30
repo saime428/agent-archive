@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 
 from agent.core.actions import ActionParseError, parse_model_action
 from agent.llm.base import ProviderCapabilities
+from agent.llm.usage import extract_usage
 from agent.llm.openai_compat import (
     ProviderError,
     RetrySleep,
@@ -57,6 +58,7 @@ class AnthropicClient:
         self.transport = transport or reusable_transport.request_bytes
         self.stream_transport = stream_transport or reusable_transport.stream_bytes
         self.retry_sleep = retry_sleep or time.sleep
+        self.last_usage: dict | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -106,6 +108,7 @@ class AnthropicClient:
         except URLError as exc:
             raise ProviderError(f"{self.provider_label} API request failed: {exc.reason}") from exc
 
+        self.last_usage = extract_usage(response_body)
         return _parse_messages_response(response_body, self.provider_label)
 
     def stream_chat(
@@ -114,6 +117,7 @@ class AnthropicClient:
         *,
         temperature: float | None = None,
     ) -> Iterator[str]:
+        self.last_usage = None
         body = self._payload(messages, temperature=temperature, stream=True)
         headers = self._headers()
         for attempt, delay in enumerate([1.0, 2.0, 4.0, None]):

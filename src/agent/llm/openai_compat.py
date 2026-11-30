@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from agent.core.actions import ActionParseError, parse_model_action
 from agent.llm.base import ProviderCapabilities
+from agent.llm.usage import extract_usage
 
 
 Transport = Callable[[str, dict[str, str], bytes, float], bytes]
@@ -66,6 +67,7 @@ class OpenAICompatClient:
         self.transport = transport or reusable_transport.request_bytes
         self.stream_transport = stream_transport or reusable_transport.stream_bytes
         self.retry_sleep = retry_sleep or time.sleep
+        self.last_usage: dict | None = None
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -107,6 +109,7 @@ class OpenAICompatClient:
         except URLError as exc:
             raise ProviderError(f"{self.provider_label} API request failed: {exc.reason}") from exc
 
+        self.last_usage = extract_usage(response_body)
         return _parse_chat_response(response_body, self.provider_label)
 
     def stream_chat(
@@ -115,6 +118,7 @@ class OpenAICompatClient:
         *,
         temperature: float | None = None,
     ) -> Iterator[str]:
+        self.last_usage = None
         payload: dict[str, object] = {
             "model": self.model,
             "messages": messages,
@@ -175,6 +179,7 @@ class OpenAICompatClient:
             raise ProviderError(f"{self.provider_label} API request failed: {exc.code} {exc.reason}") from exc
         except URLError as exc:
             raise ProviderError(f"{self.provider_label} API request failed: {exc.reason}") from exc
+        self.last_usage = extract_usage(response_body)
         return _parse_tools_chat_response(response_body, self.provider_label)
 
     def stream_chat_tools(
@@ -184,6 +189,7 @@ class OpenAICompatClient:
         *,
         temperature: float | None = None,
     ) -> Generator[tuple[str, str], None, dict | str]:
+        self.last_usage = None
         payload: dict[str, object] = {
             "model": self.model,
             "messages": messages,
