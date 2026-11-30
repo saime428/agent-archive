@@ -19,7 +19,10 @@ from agent.core.automation import AutomationAttempt, AutomationError, Automation
 from agent.core.chat import ChatSession, ConversationState
 from agent.core.eval import EvalError, run_reference_eval
 from agent.core.hooks import BUILTIN_HOOKS
-from agent.core.loop import run_once
+from agent.core.live_eval import (
+    AttemptResult, LiveEvalError, LivePreflightError, _selected_cases, preflight, report_record, run_live_eval,
+)
+from agent.core.loop import _mode_max_iterations, run_once
 from agent.core.memory import MemoryError, MemoryStore
 from agent.core.run_control import (
     DEFAULT_RUN_TIMEOUT_SECONDS,
@@ -1442,6 +1445,92 @@ def eval_run(
     )
     console.file.write(f"report: {report.report_path.relative_to(workspace).as_posix()}\n")
     if not report.passed:
+        raise typer.Exit(code=1)
+
+
+def _live_attempt_line(attempt: AttemptResult) -> str:
+    def tokens(value: int | None) -> str:
+        return "-" if value is None else str(value)
+
+    detail = f"\tdetail: {_bounded_text(attempt.failure_detail)}" if attempt.failure_detail else ""
+    line = (
+        f"{attempt.case_id}\tattempt: {attempt.attempt}\tterminal: {attempt.terminal}"
+        f"\tpassed: {str(attempt.passed).lower()}\tchecks_passed: {str(attempt.checks_passed).lower()}"
+        f"\tmodel_calls: {attempt.model_calls}\ttool_calls: {attempt.tool_calls}"
+        f"\tprompt_tokens: {tokens(attempt.prompt_tokens)}\tcached_tokens: {tokens(attempt.cached_tokens)}"
+        f"\tduration_ms: {attempt.duration_ms}{detail}"
+    )
+    # A GBK console cannot encode every character, and a raising progress callback would abort the eval.
+    return line.encode("ascii", "backslashreplace").decode("ascii")
+
+
+@eval_app.command("live")
+def eval_live(
+    cwd: Path | None = typer.Option(None, "--cwd", help="Workspace directory."),
+    yes: bool = typer.Option(False, "--yes", help="Confirm running model-edited code and spending tokens."),
+    repeat: int = typer.Option(3, "--repeat", help="Attempts per case, 1-5."),
+    only: list[str] = typer.Option([], "--only", help="Run only this case id; repeatable."),
+    max_iterations: int | None = typer.Option(None, "--max-iterations", help="Step limit per attempt, 1-200."),
+    label: str | None = typer.Option(None, "--label", help="Name stored in the report."),
+) -> None:
+    """Run the opt-in live baseline against the workspace's real provider (costs money)."""
+    workspace = (cwd or Path.cwd()).resolve()
+
+    def fail(message: str, code: int) -> typer.Exit:
+        console.file.write(f"{_bounded_text(message)}\n")
+        return typer.Exit(code=code)
+
+    try:
+        load_workspace_secrets(workspace)
+        config, _ = load_config(workspace)
+        python = preflight(config)
+        cases = _selected_cases(None, tuple(only), repeat, max_iterations, label)
+    except (ConfigError, LivePreflightError) as exc:
+        raise fail(str(exc), 2) from exc
+    notice = f"This will run model-edited code in {workspace / '.agent' / 'evals'} without confirmation."
+    if not yes:
+        steps = max_iterations if max_iterations is not None else _mode_max_iterations("auto")
+        console.file.write(
+            f"provider: {config.provider}\nmodel: {config.model}\ncases: {len(cases)}\nrepeat: {repeat}\n"
+            f"max model calls: {len(cases) * repeat * steps} (parse repairs not included)\n"
+            f"{notice}\nRe-run with --yes to proceed.\n"
+        )
+        raise typer.Exit(code=2)
+    console.file.write(f"{notice}\n")
+    try:
+        report = run_live_eval(
+            workspace, config, python=python, repeat=repeat, only=tuple(only), max_iterations=max_iterations,
+            label=label, on_attempt=lambda attempt: console.file.write(_live_attempt_line(attempt) + "\n"),
+        )
+    except LivePreflightError as exc:
+        raise fail(str(exc), 2) from exc
+    except LiveEvalError as exc:
+        raise fail(str(exc), 1) from exc
+    except Exception as exc:
+        console.file.write(f"live eval failed: {_bounded_text(str(exc))}\n")
+        console.file.write("partial report, if any: .agent/evals/live_*/report.json\n")
+        raise typer.Exit(code=1) from exc
+    record = report_record(report)
+    totals = record["totals"]
+    for case in record["cases"]:
+        console.file.write(
+            f"case: {case['case_id']}\tpassed: {case['passed']}/{case['attempts']}"
+            f"\tchecks_passed: {case['checks_passed']}/{case['attempts']}\n"
+        )
+    ratio = totals["cache_hit_ratio"]
+    prompt, cached = totals["prompt_tokens"], totals["cached_tokens"]
+    console.file.write(
+        f"live eval: attempts: {totals['attempts']} passed: {totals['passed']}"
+        f" checks_passed: {totals['checks_passed']} done_but_failed: {totals['done_but_failed']}"
+        f" model_calls: {totals['model_calls']['total']}"
+        f" prompt_tokens: {'-' if prompt is None else prompt} cached_tokens: {'-' if cached is None else cached}"
+        f" cache_hit: {'-' if ratio is None else f'{ratio:.1%}'} duration_ms: {totals['duration_ms']}\n"
+    )
+    console.file.write("terminals: " + " ".join(f"{k}={v}" for k, v in totals["terminals"].items()) + "\n")
+    if report.aborted:
+        console.file.write(f"aborted: {report.aborted}\n")
+    console.file.write(f"report: {report.report_path.relative_to(workspace).as_posix()}\n")
+    if report.aborted:
         raise typer.Exit(code=1)
 
 

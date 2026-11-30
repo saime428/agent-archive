@@ -1214,3 +1214,16 @@ def test_python_wheel_sources_have_stable_lf_checkout_contract() -> None:
     assert "阶段 0–3 核心目标完成" in changelog
     assert "| Project vNext core (Phase 0–3) | Complete |" in roadmap
     assert "Project vNext 核心现已完成" in direction
+
+
+def test_live_baseline_eval_docs_record_the_command_and_the_safety_exception() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    spec = (ROOT / "docs" / "superpowers" / "specs" / "2026-11-29-live-baseline-eval-design.md").read_text(encoding="utf-8")
+    assert "agent eval live --yes" in readme
+    assert ".agent/evals/live_" in readme
+    safety = readme.split("## Safety Model", 1)[1].split("\n## ", 1)[0]
+    assert "agent eval live" in safety and "auto-approve" in safety
+    assert "agent eval live" in changelog.split("## 2.2.0", 1)[0]
+    assert "状态：已批准" in spec
+    assert (ROOT / "docs" / "superpowers" / "plans" / "2026-11-29-live-baseline-eval.md").is_file()

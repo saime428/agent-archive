@@ -519,3 +519,97 @@ def test_live_eval_rejects_linked_storage(tmp_path: Path) -> None:
 
     with pytest.raises(LiveEvalError, match="real directory"):
         _eval(tmp_path, [])
+
+
+from typer.testing import CliRunner
+
+from agent.cli import app
+
+SAFETY_LINE = "without confirmation"
+
+
+def _daily_workspace(tmp_path: Path) -> Path:
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "config.toml").write_text('provider = "anthropic"\nmodel = "m"\ndefault_skills = []\n', encoding="utf-8")
+    return tmp_path
+
+
+def test_cli_without_yes_prints_the_plan_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace)])
+    assert result.exit_code == 2
+    assert "provider: anthropic" in result.output and "model: m" in result.output
+    assert "cases: 10" in result.output and "repeat: 3" in result.output and "max model calls: 300" in result.output
+    assert SAFETY_LINE in result.output and "--yes" in result.output
+    assert not (workspace / ".agent" / "evals").exists()
+
+
+def test_cli_preflight_failures_exit_2_and_write_nothing(tmp_path: Path, monkeypatch) -> None:
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(tmp_path), "--yes"])
+    assert result.exit_code == 2 and "real provider" in result.output and "Traceback" not in result.output
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: None)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
+    assert result.exit_code == 2 and "python -m pytest" in result.output
+    assert not (workspace / ".agent" / "evals").exists()
+
+
+def test_cli_rejects_bad_parameters_with_exit_2(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    for extra in (["--repeat", "9"], ["--only", "nope"], ["--max-iterations", "0"], ["--label", "has space"]):
+        result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes", *extra])
+        assert result.exit_code == 2, extra
+
+
+def test_cli_runs_selected_case_and_exits_0_regardless_of_pass_rate(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    monkeypatch.setattr(live_eval, "make_llm", lambda _config: FakeLLMClient())
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes",
+                                      "--only", "fix_off_by_one", "--repeat", "1", "--label", "smoke"])
+    assert result.exit_code == 0, result.output
+    assert SAFETY_LINE in result.output
+    assert "fix_off_by_one\tattempt: 1\tterminal: done\tpassed: false" in result.output
+    assert "case: fix_off_by_one\tpassed: 0/1" in result.output
+    assert "live eval: attempts: 1 passed: 0" in result.output
+    assert "report: .agent/evals/live_" in result.output
+
+
+def test_cli_exits_1_when_the_eval_aborts(tmp_path: Path, monkeypatch) -> None:
+    class Broken(FakeLLMClient):
+        def chat(self, messages, *, temperature=None):
+            raise ProviderError("boom")
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    monkeypatch.setattr(live_eval, "make_llm", lambda _config: Broken())
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes", "--only", "fix_off_by_one"])
+    assert result.exit_code == 1 and "aborted: provider_error" in result.output
+
+
+def test_cli_progress_line_is_ascii_even_when_the_detail_is_not(tmp_path: Path) -> None:
+    import dataclasses
+
+    import agent.cli as cli
+
+    attempt = dataclasses.replace(_eval(tmp_path, []).attempts[0], failure_detail="输出 ✓ 失败")
+    line = cli._live_attempt_line(attempt)
+    assert line.isascii()
+    assert line.startswith("note\tattempt: 1\tterminal: done\tpassed: false")
+    assert "detail: " in line and "\\u2713" in line
+
+
+def test_cli_turns_an_unexpected_failure_into_a_bounded_message(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("something odd happened")
+
+    monkeypatch.setattr("agent.cli.run_live_eval", boom)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
+    assert result.exit_code == 1
+    assert "live eval failed: something odd happened" in result.output
+    assert "partial report, if any: .agent/evals/live_*/report.json" in result.output
+    assert "Traceback" not in result.output
