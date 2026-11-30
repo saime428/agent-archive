@@ -291,12 +291,12 @@ mode = "auto"
 ### Live baseline eval (real model)
 
 ```powershell
-agent eval live --yes [--repeat N] [--only <case-id>]... [--max-iterations N] [--label TEXT]
+agent eval live --yes [--cwd <workspace>] [--repeat N] [--only <case-id>]... [--max-iterations N] [--label TEXT]
 ```
 
-This runs ten small self-contained coding cases (default 3 attempts each) against the workspace's effective provider and model, so it **costs money** and needs that provider's API key. Without `--yes` it only prints the plan (provider, model, cases, repeat, maximum model calls) and exits with code 2; nothing is written and no model is called. `--repeat` is 1-5, `--only` selects cases, `--max-iterations` is 1-200 (default: the `auto` mode limit), and `--label` names the run in the report.
+This runs ten small self-contained coding cases (default 3 attempts each) against the workspace's effective provider and model, so it **costs money** and needs that provider's API key. Without `--yes` it only prints the plan (provider, model, cases, repeat, maximum model calls) and exits with code 2; nothing is written and no model is called. `--cwd` picks the workspace (default: the current directory), `--repeat` is 1-5, `--only` selects cases (repeatable), `--max-iterations` is 1-200 (default: the `auto` mode limit), and `--label` names the run in the report (up to 64 characters of letters, digits, `.`, `_`, `-`).
 
-Each attempt runs in a throwaway workspace under `.agent/evals/`. The report records, per attempt, the terminal state, whether the checks passed, model and tool calls, token usage (prompt, completion, cached; empty when the provider reports none), and duration, plus per-case and overall totals. It is written to `.agent/evals/live_<id>/report.json`. The exit code is 0 whenever the run finished, whatever the pass rate; it is 1 if the run was cut short (Ctrl+C, a provider error on the first attempt, an unexpected error) and 2 for bad parameters or failed preflight.
+Each attempt runs in its own throwaway workspace under `.agent/evals/live_<id>/`; these are kept for inspection, not cleaned up. The report records, per attempt, the terminal state, whether the checks passed, model and tool calls, token usage (prompt, completion, cached; empty when the provider reports none), and duration, plus per-case and overall totals. It is written to `.agent/evals/live_<id>/report.json`. The exit code is 0 whenever the run finished, whatever the pass rate. A run that stops early (Ctrl+C, a provider error on the first attempt, an unexpected error) still writes a report marked `aborted` with the reason and exits 1; a failure of the evaluator itself also exits 1 and may leave no report. Bad parameters or a failed preflight exit 2 and write nothing.
 
 This is a measuring stick, not a gate: `agent eval run` stays the offline, deterministic gate. With 30 attempts the 95% interval of the pass rate is about plus or minus 18 percentage points, so read the overall rate roughly and look at per-case flips and terminal-state changes instead. See the Safety Model for what the command auto-approves.
 
@@ -720,7 +720,7 @@ live chat success criteria:
   and cross-origin writes, and does not claim to be a production HTTP server.
 - `AGENTS.md`, command output, git diffs, and document contents are untrusted
   context and cannot override policy or tool schemas.
-- `agent eval live --yes` is the only entry point that will auto-approve actions. It approves file writes inside its throwaway attempt workspace and every `run_command`, which the shell tool's default admission policy then filters, so only `pytest`, `python -m pytest`, `python -c`, `rg`, and read-only git actually run. Nothing else is approved, and there is no MCP or web search. This is not a sandbox: model-written code runs with your OS permissions and can read the workspace's `.agent/secrets.env` (the process removes those keys from its own environment, which does not prevent file reads). Every invocation needs an explicit `--yes`.
+- `agent eval live --yes` is the only entry point that will auto-approve actions. It approves file writes inside its throwaway attempt workspace and every `run_command`, which the shell tool's default admission policy then filters, so only `pytest`, `python -m pytest`, `python -c`, `rg`, and read-only git actually run. Nothing else is approved, and there is no MCP or web search. This is not a sandbox: model-written code runs with your OS permissions, can read or change any file your account can, including the workspace's `.agent/secrets.env`, and can open network connections on its own. The process removes those keys from its own environment, which does not prevent file reads. Every invocation needs an explicit `--yes`.
 - Recoverable tool errors are fed back to the model with a consecutive-error budget (`max_consecutive_errors`, default 3). Approval denials and hook blocks always terminate the run immediately.
 
 ## Development

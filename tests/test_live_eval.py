@@ -555,12 +555,47 @@ def test_cli_preflight_failures_exit_2_and_write_nothing(tmp_path: Path, monkeyp
     assert not (workspace / ".agent" / "evals").exists()
 
 
-def test_cli_rejects_bad_parameters_with_exit_2(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("yes", [[], ["--yes"]])
+@pytest.mark.parametrize("extra,message", [
+    (["--repeat", "9"], "repeat must be an integer from 1 to 5."),
+    (["--only", "nope"], "only must name distinct known cases"),
+    (["--max-iterations", "0"], "max_iterations must be an integer from 1 to 200."),
+    (["--label", "has space"], "label must be 1-64 characters"),
+])
+def test_cli_rejects_bad_parameters_before_printing_a_plan_or_writing(
+    tmp_path: Path, monkeypatch, extra: list[str], message: str, yes: list[str]
+) -> None:
     workspace = _daily_workspace(tmp_path)
     monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
-    for extra in (["--repeat", "9"], ["--only", "nope"], ["--max-iterations", "0"], ["--label", "has space"]):
-        result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes", *extra])
-        assert result.exit_code == 2, extra
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), *yes, *extra])
+    assert result.exit_code == 2
+    assert message in result.output
+    assert "provider:" not in result.output and "Traceback" not in result.output
+    assert not (workspace / ".agent" / "evals").exists()
+
+
+def test_cli_failure_messages_are_ascii_safe(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("磁盘 ✓ 出错")
+
+    monkeypatch.setattr("agent.cli.run_live_eval", boom)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
+    assert result.exit_code == 1
+    assert result.output.isascii()
+    assert "live eval failed: " in result.output and "\\u2713" in result.output
+
+
+def test_cli_progress_line_stays_bounded_after_escaping(tmp_path: Path) -> None:
+    import dataclasses
+
+    import agent.cli as cli
+
+    attempt = dataclasses.replace(_eval(tmp_path, []).attempts[0], failure_detail="错" * 2_000)
+    line = cli._live_attempt_line(attempt)
+    assert line.isascii() and len(line) <= 1_000
 
 
 def test_cli_runs_selected_case_and_exits_0_regardless_of_pass_rate(tmp_path: Path, monkeypatch) -> None:

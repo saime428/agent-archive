@@ -1448,11 +1448,17 @@ def eval_run(
         raise typer.Exit(code=1)
 
 
+def _ascii_bounded(value: str) -> str:
+    # Escape first, bound second, so the bound still holds after escaping. A GBK console cannot encode every
+    # character, and a raising write would abort the eval or hide the message.
+    return _bounded_text(value.encode("ascii", "backslashreplace").decode("ascii"))
+
+
 def _live_attempt_line(attempt: AttemptResult) -> str:
     def tokens(value: int | None) -> str:
         return "-" if value is None else str(value)
 
-    detail = f"\tdetail: {_bounded_text(attempt.failure_detail)}" if attempt.failure_detail else ""
+    detail = f"\tdetail: {_ascii_bounded(attempt.failure_detail)}" if attempt.failure_detail else ""
     line = (
         f"{attempt.case_id}\tattempt: {attempt.attempt}\tterminal: {attempt.terminal}"
         f"\tpassed: {str(attempt.passed).lower()}\tchecks_passed: {str(attempt.checks_passed).lower()}"
@@ -1460,7 +1466,6 @@ def _live_attempt_line(attempt: AttemptResult) -> str:
         f"\tprompt_tokens: {tokens(attempt.prompt_tokens)}\tcached_tokens: {tokens(attempt.cached_tokens)}"
         f"\tduration_ms: {attempt.duration_ms}{detail}"
     )
-    # A GBK console cannot encode every character, and a raising progress callback would abort the eval.
     return line.encode("ascii", "backslashreplace").decode("ascii")
 
 
@@ -1477,7 +1482,7 @@ def eval_live(
     workspace = (cwd or Path.cwd()).resolve()
 
     def fail(message: str, code: int) -> typer.Exit:
-        console.file.write(f"{_bounded_text(message)}\n")
+        console.file.write(f"{_ascii_bounded(message)}\n")
         return typer.Exit(code=code)
 
     try:
@@ -1488,6 +1493,7 @@ def eval_live(
     except (ConfigError, LivePreflightError) as exc:
         raise fail(str(exc), 2) from exc
     notice = f"This will run model-edited code in {workspace / '.agent' / 'evals'} without confirmation."
+    notice = notice.encode("ascii", "backslashreplace").decode("ascii")
     if not yes:
         steps = max_iterations if max_iterations is not None else _mode_max_iterations("auto")
         console.file.write(
@@ -1497,17 +1503,22 @@ def eval_live(
         )
         raise typer.Exit(code=2)
     console.file.write(f"{notice}\n")
+
+    def print_attempt(attempt: AttemptResult) -> None:
+        console.file.write(_live_attempt_line(attempt) + "\n")
+        console.file.flush()  # show progress while a long run is piped
+
     try:
         report = run_live_eval(
             workspace, config, python=python, repeat=repeat, only=tuple(only), max_iterations=max_iterations,
-            label=label, on_attempt=lambda attempt: console.file.write(_live_attempt_line(attempt) + "\n"),
+            label=label, on_attempt=print_attempt,
         )
     except LivePreflightError as exc:
         raise fail(str(exc), 2) from exc
     except LiveEvalError as exc:
         raise fail(str(exc), 1) from exc
     except Exception as exc:
-        console.file.write(f"live eval failed: {_bounded_text(str(exc))}\n")
+        console.file.write(f"live eval failed: {_ascii_bounded(str(exc))}\n")
         console.file.write("partial report, if any: .agent/evals/live_*/report.json\n")
         raise typer.Exit(code=1) from exc
     record = report_record(report)

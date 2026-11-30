@@ -1224,6 +1224,8 @@ def test_live_baseline_eval_docs_record_the_command_and_the_safety_exception() -
     assert ".agent/evals/live_" in readme
     safety = readme.split("## Safety Model", 1)[1].split("\n## ", 1)[0]
     assert "agent eval live" in safety and "auto-approve" in safety
+    assert "any file" in safety and "network" in safety
+    assert "--cwd" in readme.split("### Live baseline eval", 1)[1].split("\n## ", 1)[0]
     assert "agent eval live" in changelog.split("## 2.2.0", 1)[0]
     assert "状态：已批准" in spec
     assert (ROOT / "docs" / "superpowers" / "plans" / "2026-11-29-live-baseline-eval.md").is_file()
