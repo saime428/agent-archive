@@ -185,3 +185,11 @@ def test_sync_docs_case_rejects_a_leftover_example_with_the_old_default(tmp_path
     assert result.protected_violation is None
     assert "file_not_contains:README.md" in [outcome.name for outcome in result.checks if not outcome.passed]
     assert result.checks_passed is False
+
+
+def test_sync_docs_readme_presents_its_example_as_the_default_value() -> None:
+    case = next(case for case in LIVE_CASES if case.case_id == "sync_docs_after_change")
+    readme = dict(case.fixtures)["README.md"]
+    assert "60 秒" in readme and "Cache(ttl=60)" in readme
+    assert "覆盖" not in readme
+    assert "等价于" in readme

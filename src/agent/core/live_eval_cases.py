@@ -540,7 +540,7 @@ _CACHE_README = '''# cachelib
 
 一个很小的缓存库。
 
-默认 TTL 是 60 秒，可以在创建时覆盖：
+默认 TTL 是 60 秒，不传参数时等价于：
 
 ```python
 cache = Cache(ttl=60)
