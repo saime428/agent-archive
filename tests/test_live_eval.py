@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,7 +18,7 @@ from agent.core.live_eval import (
     run_live_eval, trace_metrics,
 )
 from agent.core.live_eval_cases import LIVE_CASES, FileContains, LiveCase
-from agent.core.live_eval_judge import JudgeResult
+from agent.core.live_eval_judge import CheckOutcome, JudgeResult
 from agent.core.loop import run_once
 from agent.llm.base import ProviderCapabilities
 from agent.llm.fake import FakeLLMClient
@@ -73,15 +75,33 @@ def test_approve_action_only_knows_the_four_builtin_actions(name: str, expected:
     assert approve_action(_internal(name)) is expected
 
 
+def _fake_python(monkeypatch, path: str = sys.executable, *, fail: BaseException | None = None) -> list[list[str]]:
+    """Fake only the interpreter lookup and its pytest probe; every other subprocess call is real."""
+    real_run = live_eval.subprocess.run
+    calls: list[list[str]] = []
+
+    def fake_run(argv, *args, **kwargs):
+        if argv and (argv[0] == "python" or list(argv[1:]) == ["-m", "pytest", "--version"]):
+            calls.append(list(argv))
+            if fail is not None:
+                raise fail
+            out = path.encode("utf-8") if argv[0] == "python" else b"pytest 9"
+            return subprocess.CompletedProcess(argv, 0, out, b"")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(live_eval.subprocess, "run", fake_run)
+    return calls
+
+
 def test_preflight_rejects_fake_provider_missing_key_and_missing_pytest(monkeypatch) -> None:
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
     with pytest.raises(LivePreflightError, match="real provider"):
         preflight(AgentConfig(provider="fake"))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(LivePreflightError, match="DEEPSEEK_API_KEY"):
         preflight(AgentConfig(provider="deepseek"))
     assert preflight(AgentConfig(provider="anthropic", model="m")) == sys.executable
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: None)
+    _fake_python(monkeypatch, fail=FileNotFoundError("python"))
     with pytest.raises(LivePreflightError, match="python -m pytest"):
         preflight(AgentConfig(provider="anthropic", model="m"))
 
@@ -443,17 +463,17 @@ def test_report_cut_short_by_a_callback_error_says_so(tmp_path: Path) -> None:
     payload = json.loads(reports[0].read_text(encoding="utf-8"))
     assert payload["aborted"] == "error"
     assert len(payload["attempts"]) == 1
-    assert (payload["header"]["cases"], payload["header"]["repeat"]) == (["note"], 2)
+    assert (payload["header"]["selected_cases"], payload["header"]["repeat"]) == (["note"], 2)
 
 
 def test_header_lists_the_selected_cases_in_run_order(tmp_path: Path) -> None:
     other = LiveCase(case_id="other", task="write done into note.txt", fixtures=(("note.txt", "todo\n"),),
                      checks=(FileContains("note.txt", "done"),), solution=(("note.txt", "done\n"),))
     full = _eval(tmp_path, [], cases=(NOTE, other))
-    assert json.loads(full.report_path.read_text(encoding="utf-8"))["header"]["cases"] == ["note", "other"]
+    assert json.loads(full.report_path.read_text(encoding="utf-8"))["header"]["selected_cases"] == ["note", "other"]
     picked = _eval(tmp_path, [], cases=(NOTE, other), only=("other",))
     payload = json.loads(picked.report_path.read_text(encoding="utf-8"))
-    assert payload["header"]["cases"] == ["other"]
+    assert payload["header"]["selected_cases"] == ["other"]
     assert [attempt["case_id"] for attempt in payload["attempts"]] == ["other"]
 
 
@@ -536,7 +556,7 @@ def _daily_workspace(tmp_path: Path) -> Path:
 
 def test_cli_without_yes_prints_the_plan_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace)])
     assert result.exit_code == 2
     assert "provider: anthropic" in result.output and "model: m" in result.output
@@ -549,7 +569,7 @@ def test_cli_preflight_failures_exit_2_and_write_nothing(tmp_path: Path, monkeyp
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(tmp_path), "--yes"])
     assert result.exit_code == 2 and "real provider" in result.output and "Traceback" not in result.output
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: None)
+    _fake_python(monkeypatch, fail=FileNotFoundError("python"))
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
     assert result.exit_code == 2 and "python -m pytest" in result.output
     assert not (workspace / ".agent" / "evals").exists()
@@ -566,7 +586,7 @@ def test_cli_rejects_bad_parameters_before_printing_a_plan_or_writing(
     tmp_path: Path, monkeypatch, extra: list[str], message: str, yes: list[str]
 ) -> None:
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), *yes, *extra])
     assert result.exit_code == 2
     assert message in result.output
@@ -576,7 +596,7 @@ def test_cli_rejects_bad_parameters_before_printing_a_plan_or_writing(
 
 def test_cli_failure_messages_are_ascii_safe(tmp_path: Path, monkeypatch) -> None:
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("磁盘 ✓ 出错")
@@ -600,7 +620,7 @@ def test_cli_progress_line_stays_bounded_after_escaping(tmp_path: Path) -> None:
 
 def test_cli_runs_selected_case_and_exits_0_regardless_of_pass_rate(tmp_path: Path, monkeypatch) -> None:
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
     monkeypatch.setattr(live_eval, "make_llm", lambda _config: FakeLLMClient())
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes",
                                       "--only", "fix_off_by_one", "--repeat", "1", "--label", "smoke"])
@@ -617,7 +637,7 @@ def test_cli_exits_1_when_the_eval_aborts(tmp_path: Path, monkeypatch) -> None:
         def chat(self, messages, *, temperature=None):
             raise ProviderError("boom")
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
     monkeypatch.setattr(live_eval, "make_llm", lambda _config: Broken())
     result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes", "--only", "fix_off_by_one"])
     assert result.exit_code == 1 and "aborted: provider_error" in result.output
@@ -637,7 +657,7 @@ def test_cli_progress_line_is_ascii_even_when_the_detail_is_not(tmp_path: Path) 
 
 def test_cli_turns_an_unexpected_failure_into_a_bounded_message(tmp_path: Path, monkeypatch) -> None:
     workspace = _daily_workspace(tmp_path)
-    monkeypatch.setattr(live_eval.shutil, "which", lambda _name: sys.executable)
+    _fake_python(monkeypatch)
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("something odd happened")
@@ -648,3 +668,236 @@ def test_cli_turns_an_unexpected_failure_into_a_bounded_message(tmp_path: Path, 
     assert "live eval failed: something odd happened" in result.output
     assert "partial report, if any: .agent/evals/live_*/report.json" in result.output
     assert "Traceback" not in result.output
+
+
+# --- whole-branch review fixes ---------------------------------------------------------------------------------
+
+
+def test_resolve_python_launches_bare_python_and_uses_the_path_it_reports(monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda _name: r"C:\elsewhere\python.exe")
+    reported = "C:\\用户\\base\\python.exe"
+    calls = _fake_python(monkeypatch, reported)
+    assert live_eval.resolve_python() == reported
+    assert calls[0][0] == "python" and calls[0][1] == "-c"
+    assert calls[1] == [reported, "-m", "pytest", "--version"]
+
+
+@pytest.mark.parametrize("mode", ["launch", "timeout", "exit", "empty", "undecodable", "pytest", "pytest-timeout"])
+def test_resolve_python_failures_are_one_preflight_error(monkeypatch, mode: str) -> None:
+    def fake_run(argv, *args, **kwargs):
+        lookup = argv[0] == "python"
+        if lookup and mode == "launch":
+            raise FileNotFoundError("python")
+        if (lookup and mode == "timeout") or (not lookup and mode == "pytest-timeout"):
+            raise subprocess.TimeoutExpired(argv, 30)
+        if lookup:
+            out = {"empty": b"", "undecodable": b"\xff\xfe"}.get(mode, sys.executable.encode("utf-8"))
+            return subprocess.CompletedProcess(argv, 1 if mode == "exit" else 0, out, b"")
+        return subprocess.CompletedProcess(argv, 1 if mode == "pytest" else 0, b"", b"")
+
+    monkeypatch.setattr(live_eval.subprocess, "run", fake_run)
+    with pytest.raises(LivePreflightError, match="python -m pytest"):
+        live_eval.resolve_python()
+
+
+def test_header_records_interpreter_and_pytest_versions_but_not_the_path(tmp_path: Path) -> None:
+    report = _eval(tmp_path, [])
+    text = report.report_path.read_text(encoding="utf-8")
+    header = json.loads(text)["header"]
+    assert header["python_version"] == "%d.%d.%d" % sys.version_info[:3]
+    assert header["pytest_version"] == pytest.__version__
+    assert json.dumps(sys.executable)[1:-1] not in text
+
+
+def test_interpreter_versions_never_raise(tmp_path: Path, monkeypatch) -> None:
+    assert live_eval._interpreter_versions(str(tmp_path / "missing" / "python.exe")) == (None, None)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(live_eval.subprocess, "run", boom)
+    assert live_eval._interpreter_versions(sys.executable) == (None, None)
+
+
+def test_token_totals_count_only_attempts_with_usage(tmp_path: Path) -> None:
+    usage = {"prompt_tokens": 100, "completion_tokens": 10, "prompt_cache_hit_tokens": 40}
+    report = _eval(tmp_path, [], llm_factory=lambda _config: _UsageFake([usage, None, usage]), repeat=3)
+    assert [a.usage_available for a in report.attempts] == [True, False, True]
+    totals = json.loads(report.report_path.read_text(encoding="utf-8"))["totals"]
+    assert (totals["prompt_tokens"], totals["completion_tokens"], totals["cached_tokens"]) == (200, 20, 80)
+    assert (totals["cache_hit_ratio"], totals["usage_attempts"]) == (0.4, 2)
+
+
+def test_token_totals_are_empty_when_no_attempt_has_usage(tmp_path: Path) -> None:
+    report = _eval(tmp_path, [], llm_factory=lambda _config: _UsageFake([]), repeat=2)
+    totals = json.loads(report.report_path.read_text(encoding="utf-8"))["totals"]
+    assert (totals["prompt_tokens"], totals["completion_tokens"], totals["cached_tokens"]) == (None, None, None)
+    assert (totals["cache_hit_ratio"], totals["usage_attempts"]) == (None, 0)
+
+
+def test_header_digest_tracks_the_selected_case_definitions(tmp_path: Path) -> None:
+    def header(cases):
+        return json.loads(_eval(tmp_path, [], cases=cases).report_path.read_text(encoding="utf-8"))["header"]
+
+    first, again, changed = header((NOTE,)), header((NOTE,)), header((replace(NOTE, task="another task"),))
+    assert "cases" not in first and first["selected_cases"] == ["note"]
+    assert len(first["cases_digest"]) == 16 and int(first["cases_digest"], 16) >= 0
+    assert first["cases_digest"] == again["cases_digest"] != changed["cases_digest"]
+
+
+def test_failure_detail_keeps_the_tail_of_the_first_failed_check() -> None:
+    detail = "".join(chr(ord("a") + index % 26) for index in range(2_000))
+    long = JudgeResult(False, None, (CheckOutcome("pytest", False, detail),))
+    text = live_eval._failure_detail(long)
+    assert text.startswith("pytest: ...") and text.endswith(detail[-200:])
+    assert len(text) == len("pytest: ...") + 200
+    short = JudgeResult(False, None, (CheckOutcome("pytest", False, "boom"),))
+    assert live_eval._failure_detail(short) == "pytest: boom"
+
+
+def test_report_is_published_after_every_attempt_as_incomplete(tmp_path: Path) -> None:
+    seen: list[tuple[str | None, int]] = []
+
+    def check(_attempt) -> None:
+        reports = list((tmp_path / ".agent" / "evals").glob("live_*/report.json"))
+        assert len(reports) == 1
+        payload = json.loads(reports[0].read_text(encoding="utf-8"))
+        seen.append((payload["aborted"], len(payload["attempts"])))
+
+    report = _eval(tmp_path, [], on_attempt=check, repeat=3)
+    assert seen == [("incomplete", 1), ("incomplete", 2), ("incomplete", 3)]
+    assert json.loads(report.report_path.read_text(encoding="utf-8"))["aborted"] is None
+
+
+def test_publish_failure_after_an_attempt_is_a_live_eval_error(tmp_path: Path, monkeypatch) -> None:
+    from agent._user_store import UserStoreError
+
+    def broken(*_args, **_kwargs):
+        raise UserStoreError("disk full")
+
+    attempts: list[object] = []
+    monkeypatch.setattr(live_eval, "atomic_replace_json", broken)
+    with pytest.raises(LiveEvalError, match="publish"):
+        _eval(tmp_path, [], on_attempt=attempts.append, repeat=2)
+    assert attempts == []
+
+
+def test_cancelled_run_stays_cancelled_when_judging_then_fails(tmp_path: Path, monkeypatch) -> None:
+    class Interrupting(FakeLLMClient):
+        def chat(self, messages, *, temperature=None):
+            raise KeyboardInterrupt
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("judge broke")
+
+    monkeypatch.setattr(live_eval, "judge", broken)
+    report = _eval(tmp_path, [], llm_factory=lambda _config: Interrupting(), repeat=3)
+    assert (report.aborted, len(report.attempts), report.attempts[0].terminal) == ("cancelled", 1, "cancelled")
+    assert "judge broke" in report.attempts[0].failure_detail
+    assert json.loads(report.report_path.read_text(encoding="utf-8"))["aborted"] == "cancelled"
+
+
+def test_unknown_configured_skill_drops_the_skills_silently_instead_of_failing(tmp_path: Path) -> None:
+    # Evidence for item K: the loop swallows SkillError, so the attempt runs without any skill.
+    config = replace(DAILY, default_skills=("code-dev", "workspace-only-skill"))
+    report = run_live_eval(tmp_path, config, python=sys.executable, cases=(NOTE,), repeat=1,
+                           llm_factory=lambda _config: FakeLLMClient(actions=[]))
+    assert report.attempts[0].terminal == "done"
+    assert report.header["skills"] == []
+
+
+def _skills_workspace(tmp_path: Path, skills: str) -> Path:
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "config.toml").write_text(
+        f'provider = "anthropic"\nmodel = "m"\ndefault_skills = {skills}\n', encoding="utf-8")
+    return tmp_path
+
+
+def _run_cli(workspace: Path, monkeypatch):
+    _fake_python(monkeypatch)
+    monkeypatch.setattr(live_eval, "make_llm", lambda _config: FakeLLMClient())
+    monkeypatch.setattr(live_eval, "judge", lambda *_args, **_kwargs: JudgeResult(False, None, ()))
+    return CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes",
+                                    "--only", "fix_off_by_one", "--repeat", "1"])
+
+
+def test_cli_warns_when_configured_skills_were_not_loaded(tmp_path: Path, monkeypatch) -> None:
+    result = _run_cli(_skills_workspace(tmp_path, '["code-dev", "ws-only"]'), monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "warning: configured skills not loaded in attempt workspaces: code-dev, ws-only" in result.output
+
+
+def test_cli_does_not_warn_when_the_configured_skills_loaded(tmp_path: Path, monkeypatch) -> None:
+    result = _run_cli(_skills_workspace(tmp_path, '["code-dev"]'), monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "warning:" not in result.output
+
+
+def test_cli_does_not_warn_when_no_attempt_reached_the_loop(tmp_path: Path, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise OSError("disk says no")
+
+    monkeypatch.setattr(live_eval, "materialize", broken)
+    result = _run_cli(_skills_workspace(tmp_path, '["ws-only"]'), monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "harness_error" in result.output and "warning:" not in result.output
+
+
+def test_cli_progress_line_has_no_control_characters_from_the_detail(tmp_path: Path) -> None:
+    import agent.cli as cli
+
+    base = _eval(tmp_path, []).attempts[0]
+    plain = cli._live_attempt_line(replace(base, failure_detail="x"))
+    nasty = cli._live_attempt_line(replace(base, failure_detail="\x1b[31m red\x07\tA\bB 中文 \\ end"))
+    assert nasty.isascii()
+    assert [c for c in nasty if ord(c) < 0x20 and c != "\t"] == []
+    assert nasty.count("\t") == plain.count("\t")
+    assert "\\x1b" in nasty and "\\u4e2d" in nasty
+
+
+def _control_chars(output: str) -> list[str]:
+    return [c for c in output if ord(c) < 0x20 and c != "\n"]
+
+
+def test_cli_failure_and_argument_messages_have_no_control_characters(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    _fake_python(monkeypatch)
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("bad\x1b[31m\x07\tthing\b 中文")
+
+    monkeypatch.setattr("agent.cli.run_live_eval", boom)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace), "--yes"])
+    assert result.exit_code == 1 and "live eval failed: bad\\x1b" in result.output
+    assert _control_chars(result.output) == []
+
+    def bad_args(*_args, **_kwargs):
+        raise LivePreflightError("bad\x1b[31m\x07\targument\b")
+
+    monkeypatch.setattr("agent.cli._selected_cases", bad_args)
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace)])
+    assert result.exit_code == 2 and "bad\\x1b" in result.output
+    assert _control_chars(result.output) == []
+
+
+def test_cli_plan_names_the_interpreter_and_says_it_is_not_sandboxed(tmp_path: Path, monkeypatch) -> None:
+    workspace = _daily_workspace(tmp_path)
+    _fake_python(monkeypatch, "C:\\用户\\base\\python.exe")
+    result = CliRunner().invoke(app, ["eval", "live", "--cwd", str(workspace)])
+    assert result.exit_code == 2
+    assert "python: C:\\\\u7528\\u6237\\base\\python.exe\n" in result.output
+    assert "It is not sandboxed: that code runs with your OS permissions (files, network)." in result.output
+
+
+def test_cli_summary_reports_how_many_attempts_had_usage(tmp_path: Path, monkeypatch) -> None:
+    result = _run_cli(_daily_workspace(tmp_path), monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "usage_attempts: 0/1" in result.output
+
+
+def test_eval_group_help_names_both_commands() -> None:
+    from agent.cli import eval_app
+
+    assert "`run`" in eval_app.info.help and "`live`" in eval_app.info.help

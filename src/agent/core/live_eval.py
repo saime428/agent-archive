@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import uuid
 from collections import Counter
@@ -33,6 +33,7 @@ ATTEMPT_TIMEOUT_SECONDS = 900
 APPROVED_ACTIONS = frozenset({"write_file", "apply_patch", "write_markdown_report", "run_command"})
 _MAX_DENIED_COMMANDS = 8
 _MAX_DENIED_COMMAND_CHARS = 80
+_FAILURE_TAIL_CHARS = 200
 _LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
@@ -45,17 +46,31 @@ class LivePreflightError(ValueError):
 
 
 def resolve_python() -> str:
-    message = "Live eval needs a working `python -m pytest` on PATH; activate the environment that has pytest."
-    path = shutil.which("python")
-    if not path:
-        raise LivePreflightError(message)
+    # Launch the literal `python` the way the shell tool does (no shell): on Windows inside a venv that searches the
+    # parent image's directory first, not PATH order. The judge must use what the model's `python -m pytest` gets.
+    message = "Live eval needs a `python` that can run `python -m pytest`; activate the environment that has pytest."
+    probe = "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"
     try:
+        found = subprocess.run(["python", "-c", probe], capture_output=True, timeout=30)
+        path = found.stdout.decode("utf-8").strip() if found.returncode == 0 else ""
+        if not path:
+            raise LivePreflightError(message)
         done = subprocess.run([path, "-m", "pytest", "--version"], capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         raise LivePreflightError(message) from exc
     if done.returncode != 0:
         raise LivePreflightError(message)
     return path
+
+
+def _interpreter_versions(python: str) -> tuple[str | None, str | None]:
+    probe = "import sys, pytest; print('%d.%d.%d' % sys.version_info[:3], pytest.__version__)"
+    try:
+        done = subprocess.run([python, "-c", probe], capture_output=True, timeout=30, check=True)
+        version, pytest_version = done.stdout.decode("ascii").split()
+        return version, pytest_version
+    except Exception:
+        return None, None
 
 
 def preflight(config: AgentConfig) -> str:
@@ -254,7 +269,11 @@ def _failure_detail(judged: JudgeResult) -> str | None:
     failed = next((check for check in judged.checks if not check.passed), None)
     if failed is None:
         return None
-    return _safe_detail(f"{failed.name}: {failed.detail}" if failed.detail else failed.name)
+    if not failed.detail:
+        return _safe_detail(failed.name)
+    # pytest's verdict is at the end of its output; keep the tail.
+    cut = "..." if len(failed.detail) > _FAILURE_TAIL_CHARS else ""
+    return _safe_detail(f"{failed.name}: {cut}{failed.detail[-_FAILURE_TAIL_CHARS:]}")
 
 
 def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, pinned: AgentConfig, *,
@@ -263,6 +282,7 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
     approved = {"writes": 0, "commands": 0}
     usage: UsageTotals | None = None
     result: RunResult | None = None
+    terminal: str | None = None
     summary_path: str | None = None
 
     def handler(action: InternalAction) -> bool:
@@ -315,7 +335,9 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
     except Exception as exc:
         usage = usage or llm.take()
         skills = [skill.name for skill in result.skills] if result else None
-        return build("harness_error", failure_detail=_safe_detail(_exception_text(exc))), skills
+        # A cancelled run stays cancelled, so the eval stops after Ctrl+C even if judging then fails.
+        return build("cancelled" if terminal == "cancelled" else "harness_error",
+                     failure_detail=_safe_detail(_exception_text(exc))), skills
 
 
 def _code_revision() -> tuple[str | None, bool | None]:
@@ -364,6 +386,9 @@ def run_live_eval(
         ) from exc
     # Before storage, so a Ctrl+C while git runs leaves no directory behind.
     code_revision, code_dirty = _code_revision()
+    python_version, pytest_version = _interpreter_versions(python)
+    # Frozen dataclasses of strings and tuples, so repr() is deterministic.
+    cases_digest = hashlib.sha256(repr(selected).encode("utf-8")).hexdigest()[:16]
     # 3. Storage.
     eval_id = "live_" + uuid.uuid4().hex[:12]
     try:
@@ -377,6 +402,34 @@ def run_live_eval(
     attempts: list[AttemptResult] = []
     skills: list[str] | None = None
     aborted: str | None = None
+
+    def publish(state: str | None) -> LiveEvalReport:
+        header = {
+            "label": label,
+            "agent_version": agent.__version__,
+            "code_revision": code_revision,
+            "code_dirty": code_dirty,
+            "provider": pinned.provider,
+            "model": pinned.model,
+            "native_tools": pinned.native_tools and llm.capabilities.native_tools,
+            "mode": pinned.mode,
+            "max_iterations": max_iterations if max_iterations is not None else _mode_max_iterations("auto"),
+            "max_consecutive_errors": pinned.max_consecutive_errors,
+            "skills": skills or [],
+            "repeat": repeat,
+            "selected_cases": [case.case_id for case in selected],
+            "cases_digest": cases_digest,
+            "python_version": python_version,
+            "pytest_version": pytest_version,
+        }
+        report = LiveEvalReport(eval_id, created_at, eval_dir / "report.json", header, tuple(attempts), state,
+                                _duration_ms(perf_counter() - started))
+        try:
+            atomic_replace_json(eval_dir, report.report_path, report_record(report), max_bytes=MAX_REPORT_BYTES)
+        except UserStoreError as exc:
+            raise LiveEvalError("Could not publish live eval report.") from exc
+        return report
+
     try:
         for case, number in ((case, n) for case in selected for n in range(1, repeat + 1)):
             attempt, attempt_skills = _run_attempt(case, number, eval_dir, llm, pinned,
@@ -384,6 +437,7 @@ def run_live_eval(
             if skills is None:
                 skills = attempt_skills
             attempts.append(attempt)
+            publish("incomplete")  # a killed terminal must not lose results already paid for
             if on_attempt is not None:
                 on_attempt(attempt)
             if attempt.terminal == "cancelled":
@@ -399,40 +453,20 @@ def run_live_eval(
         raise
     finally:
         # 7. Publish on every exit path; any other exception propagates after publishing.
-        header = {
-            "label": label,
-            "agent_version": agent.__version__,
-            "code_revision": code_revision,
-            "code_dirty": code_dirty,
-            "provider": pinned.provider,
-            "model": pinned.model,
-            "native_tools": pinned.native_tools and llm.capabilities.native_tools,
-            "mode": pinned.mode,
-            "max_iterations": max_iterations if max_iterations is not None else _mode_max_iterations("auto"),
-            "max_consecutive_errors": pinned.max_consecutive_errors,
-            "skills": skills or [],
-            "repeat": repeat,
-            "cases": [case.case_id for case in selected],
-        }
-        report = LiveEvalReport(eval_id, created_at, eval_dir / "report.json", header, tuple(attempts), aborted,
-                                _duration_ms(perf_counter() - started))
-        try:
-            atomic_replace_json(eval_dir, report.report_path, report_record(report), max_bytes=MAX_REPORT_BYTES)
-        except UserStoreError as exc:
-            raise LiveEvalError("Could not publish live eval report.") from exc
+        report = publish(aborted)
     return report
 
 
 def _sum_or_none(values: list[int | None]) -> int | None:
-    return None if any(value is None for value in values) else sum(values)
+    return None if not values or any(value is None for value in values) else sum(values)
 
 
 def report_record(report: LiveEvalReport) -> dict[str, Any]:
     attempts = report.attempts
     count = len(attempts)
     passed = sum(a.passed for a in attempts)
-    # An attempt that never reached the model has no usage to miss; don't let it void the token totals.
-    metered = [a for a in attempts if a.model_calls > 0]
+    # One attempt without usage must not void the totals; usage_attempts says how many were counted.
+    metered = [a for a in attempts if a.usage_available]
     prompt = _sum_or_none([a.prompt_tokens for a in metered])
     cached = _sum_or_none([a.cached_tokens for a in metered])
     case_ids = list(dict.fromkeys(a.case_id for a in attempts))
@@ -459,6 +493,7 @@ def report_record(report: LiveEvalReport) -> dict[str, Any]:
             "completion_tokens": _sum_or_none([a.completion_tokens for a in metered]),
             "cached_tokens": cached,
             "cache_hit_ratio": round(cached / prompt, 4) if prompt and cached is not None else None,
+            "usage_attempts": len(metered),
             "duration_ms": report.duration_ms,
         },
         "cases": [

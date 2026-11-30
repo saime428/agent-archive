@@ -52,7 +52,7 @@ hooks_app = typer.Typer(help="Inspect run hooks.")
 skills_app = typer.Typer(help="Inspect and load agent skills.")
 memory_app = typer.Typer(help="Review and manage agent memory.")
 automation_app = typer.Typer(help="Manage explicit local automations.")
-eval_app = typer.Typer(help="Run the deterministic local evaluation gate.")
+eval_app = typer.Typer(help="Run the offline evaluation gate (`run`) or the opt-in real-model baseline (`live`).")
 provider_app = typer.Typer(help="Inspect and smoke-test LLM providers.")
 release_app = typer.Typer(help="Inspect release readiness.")
 app.add_typer(runs_app, name="runs")
@@ -1450,8 +1450,9 @@ def eval_run(
 
 def _ascii_bounded(value: str) -> str:
     # Escape first, bound second, so the bound still holds after escaping. A GBK console cannot encode every
-    # character, and a raising write would abort the eval or hide the message.
-    return _bounded_text(value.encode("ascii", "backslashreplace").decode("ascii"))
+    # character, and a raising write would abort the eval or hide the message. unicode_escape also escapes
+    # control characters (ESC, BEL, TAB, backspace), so model output cannot drive the terminal.
+    return _bounded_text(value.encode("unicode_escape").decode("ascii"))
 
 
 def _live_attempt_line(attempt: AttemptResult) -> str:
@@ -1492,13 +1493,15 @@ def eval_live(
         cases = _selected_cases(None, tuple(only), repeat, max_iterations, label)
     except (ConfigError, LivePreflightError) as exc:
         raise fail(str(exc), 2) from exc
-    notice = f"This will run model-edited code in {workspace / '.agent' / 'evals'} without confirmation."
+    notice = (f"This will run model-edited code in {workspace / '.agent' / 'evals'} without confirmation. "
+              "It is not sandboxed: that code runs with your OS permissions (files, network).")
     notice = notice.encode("ascii", "backslashreplace").decode("ascii")
     if not yes:
         steps = max_iterations if max_iterations is not None else _mode_max_iterations("auto")
         console.file.write(
             f"provider: {config.provider}\nmodel: {config.model}\ncases: {len(cases)}\nrepeat: {repeat}\n"
             f"max model calls: {len(cases) * repeat * steps} (parse repairs not included)\n"
+            f"python: {python.encode('ascii', 'backslashreplace').decode('ascii')}\n"
             f"{notice}\nRe-run with --yes to proceed.\n"
         )
         raise typer.Exit(code=2)
@@ -1535,9 +1538,15 @@ def eval_live(
         f" checks_passed: {totals['checks_passed']} done_but_failed: {totals['done_but_failed']}"
         f" model_calls: {totals['model_calls']['total']}"
         f" prompt_tokens: {'-' if prompt is None else prompt} cached_tokens: {'-' if cached is None else cached}"
-        f" cache_hit: {'-' if ratio is None else f'{ratio:.1%}'} duration_ms: {totals['duration_ms']}\n"
+        f" cache_hit: {'-' if ratio is None else f'{ratio:.1%}'}"
+        f" usage_attempts: {totals['usage_attempts']}/{totals['attempts']} duration_ms: {totals['duration_ms']}\n"
     )
     console.file.write("terminals: " + " ".join(f"{k}={v}" for k, v in totals["terminals"].items()) + "\n")
+    # Attempt workspaces are fresh, so workspace-only skills are missing there; the loop then drops all of them.
+    missing = [name for name in config.default_skills if name not in report.header["skills"]]
+    if missing and any(attempt.run_id for attempt in report.attempts):
+        warning = "warning: configured skills not loaded in attempt workspaces: " + ", ".join(missing)
+        console.file.write(f"{_ascii_bounded(warning)}\n")
     if report.aborted:
         console.file.write(f"aborted: {report.aborted}\n")
     console.file.write(f"report: {report.report_path.relative_to(workspace).as_posix()}\n")
