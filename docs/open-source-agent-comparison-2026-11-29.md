@@ -67,7 +67,7 @@
 | Memory 检索 | 按空格分词，只保留长度不小于 3 的词；中文句子成为一个词，实测交集为空 | `src/agent/core/memory.py:472` |
 | Hooks | 三个内置处理器，其中两个是空函数 | `src/agent/core/hooks.py` |
 | Web | 只有 `web_search`，没有抓取页面的工具 | `src/agent/tools/web.py` |
-| Anthropic 适配器 | 只走 JSON 协议，没有 `cache_control` | `src/agent/llm/anthropic.py:31` |
+| Anthropic 适配器 | 只走 JSON 协议，没有 `cache_control`，也不读 `usage`。工作区当前的日常配置（`.agent/config.toml`）走的就是这个适配器 | `src/agent/llm/anthropic.py:31` |
 | 评测 | 4 个 FakeLLM 用例 | `src/agent/core/eval.py` |
 | 系统提示 | 原生工具模式 602 字符（guided）或 781 字符（auto）；16 个工具的 schema 共 7502 字符，工具描述每条 28–65 字符 | 运行时量得 |
 | 规模 | `src/agent` 约 1.95 万行 | `wc -l` |
@@ -136,7 +136,7 @@
 - 被中断或没有结果的调用补一条合成结果。Codex 用文本 “aborted”，pi 用 “No result provided”，DSH 区分 `TOOL_OUTCOME_UNKNOWN` 和 `TOOL_NOT_STARTED`。
 - DeepSeek 开 thinking 时，带工具调用的 assistant 回合必须带 `reasoning_content` 字段，没有内容也要发空串，否则返回 400。Reasonix（`model/openai/reasoning_replay.go:19`）和 pi（`packages/ai` 下的 `openai-completions.ts:1302`）都专门处理了。
 - 做完后，`764d53e` 和 `e085855` 引入的回显逻辑可以删除，它们是在给“回复不进历史”打补丁。
-- JSON 协议模式下只需把模型的原始回复作为 assistant 消息追加。
+- JSON 协议模式下只需把模型的原始回复作为 assistant 消息追加。日常配置走的是 Anthropic 适配器加 JSON 协议，所以最先受益的是这条路径；上面 DeepSeek 的约束在切回 DeepSeek 或开启原生工具时才生效。
 
 **2. 输出落盘和按方向截断。**
 
@@ -181,6 +181,7 @@
 - **写后 hook。** 允许在 `~/.agent/` 配一条写入后执行的命令，输出并入观察，用来接 lint 或测试。
 - **web_fetch。** 需要拦截内网、回环和云元数据地址，并在 DNS 解析和重定向后复查（agentao `security/url_policy.py`）。
 - **并行只读工具。** 在第 1 条做完后，只对 `low-risk` 工具批量执行。
+- **Anthropic 适配器的提示缓存。** 日常配置走这个适配器，它不发送 `cache_control`，每一步都按全价重发整个上下文。加之前要先实测中转是否透传这个字段。基线评测会如实量出当前的缓存命中率，见 [基线评测 spec](superpowers/specs/2026-11-29-live-baseline-eval-design.md)。
 
 ## 6. 不建议做的
 
