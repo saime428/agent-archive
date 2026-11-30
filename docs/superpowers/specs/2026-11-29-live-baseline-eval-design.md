@@ -214,7 +214,7 @@ agent eval live [--cwd <workspace>] --yes
 - `checks_passed`：判定规则全部通过（与终态无关）。
 - `passed`：`terminal == "done"` 且 `checks_passed`。
 - `done_but_failed`：`terminal == "done"` 且判定未通过。
-- `model_calls`、`tool_calls`（不含 `done` 和 `ask_user`）、`errors`（error observation 数）、`repairs`（解析修复次数）。
+- `model_calls`、`tool_calls`（不含 `done` 和 `ask_user`）、`errors`（error observation 数）、`repairs`（模型输出解析失败的次数；每次失败触发一次修复提示，最后一次不可修复的失败也计入）。
 - `prompt_tokens`、`completion_tokens`、`cached_tokens`、`usage_available`。
 - 自动批准的写入数和命令数；被准入策略拒绝的命令数，以及这些命令的前两个 token（最多列 8 条），便于看出模型想跑什么。
 - 各条判定的结果，以及不通过时有界、脱敏的说明（pytest 取输出末尾 2,000 字符）。
