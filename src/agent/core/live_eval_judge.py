@@ -13,7 +13,9 @@ from agent.core.live_eval_cases import (
 )
 from agent.core.redaction import redact_value
 
-PYTEST_CONFIG_NAMES = frozenset({"conftest.py", "pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"})
+PYTEST_CONFIG_NAMES = frozenset({
+    "conftest.py", "pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg",
+})
 HARNESS_PYTEST_INI = "[pytest]\npythonpath = .\n"
 _SKIP_DIRS = frozenset({".agent", "__pycache__", ".pytest_cache"})
 _DETAIL_LIMIT = 2_000

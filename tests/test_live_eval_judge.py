@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from agent.core.live_eval_cases import FileContains, FileNotContains, FinalMatches, LiveCase, PytestCheck
 from agent.core.live_eval_judge import HARNESS_PYTEST_INI, judge, materialize
 
@@ -107,3 +109,18 @@ def test_failing_pytest_detail_is_the_bounded_tail(tmp_path: Path) -> None:
     state = materialize(case, root)
     outcome = judge(case, root, state, python=sys.executable, final=None).checks[0]
     assert outcome.passed is False and len(outcome.detail) <= 2_000 and "test_x" in outcome.detail
+
+
+@pytest.mark.parametrize("name,content", [
+    ("pytest.toml", '[pytest]\naddopts = ["--co"]\n'),
+    (".pytest.toml", '[pytest]\naddopts = ["--co"]\n'),
+    (".pytest.ini", "[pytest]\naddopts = --co\n"),
+])
+def test_higher_priority_pytest_config_names_are_violations(tmp_path: Path, name: str, content: str) -> None:
+    failing = "def test_bad():\n    assert False\n"
+    case = LiveCase("c", "t", (("tests/test_bad.py", failing),), (PytestCheck(),))
+    root = _ws(tmp_path)
+    state = materialize(case, root)
+    (root / name).write_text(content, encoding="utf-8")
+    result = judge(case, root, state, python=sys.executable, final=None)
+    assert (result.checks_passed, result.protected_violation) == (False, name)
