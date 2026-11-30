@@ -1042,6 +1042,16 @@ Expected: `ImportError: cannot import name 'run_live_eval'`。
 
 `code_revision` 和 `code_dirty`：对 `agent` 包所在目录执行 `git rev-parse --short HEAD` 和 `git status --porcelain`，各限时 10 秒。任何失败都让两者为 `None`。
 
+**任务 6 评审后的修订，优先于上面的步骤：**
+
+- **密钥名先读**：`workspace_secret_keys(workspace)` 在建目录之前调用，它抛的 `ConfigError` 转成 `LivePreflightError`。第 4 步只负责把读到的键从环境里移除。
+- **代码修订先算，且永不抛异常**：`code_revision` 和 `code_dirty` 在尝试循环之前计算，描述的是开跑时的代码。子进程输出按字节处理，不用 `text=True`（本地编码解不了的字节会让读线程抛异常）；`git status` 加 `--no-optional-locks`；任何 `Exception` 都让两者为 `None`。
+- **报告在所有路径上发布**：每得到一个 `AttemptResult` 先加入结果，再调用 `on_attempt`。尝试循环放在 `try` 里，发布放在 `finally` 里；`on_attempt` 或循环内其他代码抛出非 `KeyboardInterrupt` 的异常时，先发布已有的尝试，再让异常继续上抛。
+- **`harness_error` 保留已有信息**：`run_once` 已经返回时，这次尝试保留 `run_id` 和 `summary_path`。
+- **`failure_detail`**：未通过的检查没有说明文字时，只写检查名。
+- **汇总的 token**：求和时跳过 `model_calls == 0` 的尝试（例如落盘用例就失败的 `harness_error`）；其余尝试里只要有一次对应字段是 `None`，该项就是 `None`。
+- **测试里的版本号**：断言用 `agent.__version__`，不写死字面量。
+
 - [ ] **Step 4: 实现 `report_record`**
 
 顶层键：`schema_version`、`eval_id`、`created_at`、`aborted`、`header`、`totals`、`cases`、`attempts`。
