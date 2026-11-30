@@ -1366,6 +1366,10 @@ Expected: 退出码 2，输出里是日常使用的 provider 和模型、`cases:
 
 本机 PATH 上的 `python` 是 WindowsApps 的占位程序，所以下面命令里的 `python` 要换成 `.venv\Scripts\python.exe`，并设置 `PYTHONPATH=src`。
 
+两次运行都在**没有激活 venv** 的 shell 里跑。日常的启动脚本 `start-agent.cmd` 就是直接调用 venv 的解释器、不激活环境，这时模型发出的裸 `pytest` 找不到可执行文件，只有 `python -m pytest` 能跑。基线要量的是这个日常状态；激活 venv 之后步数和错误数会变。验收文档里写明这一点。
+
+运行期间不要用会占住文件句柄的方式打开 `report.json`（例如 `Get-Content -Wait`）。报告在每次尝试后重写，写不进去会让评测中止。要看进度就看终端输出。
+
 - [ ] **Step 2: 默认配置跑一次**
 
 Run: `python -m agent.cli eval live --cwd . --yes --label baseline-default`
