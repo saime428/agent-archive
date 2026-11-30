@@ -160,11 +160,17 @@ agent eval live [--cwd <workspace>] --yes
 | `rename_across_files` | 给一个函数改名，定义加 4 处调用分布在 4 个文件里，其中一个文件有两处调用 | `pytest` 加 `file_not_contains` 旧名 | 多文件编辑；补丁多处匹配 |
 | `locate_hidden_bug` | 8 个文件的小包，bug 在不显眼的配置解析里 | `pytest`；测试受保护 | 搜索与定位 |
 | `extract_shared_helper` | 把三处重复逻辑提取成一个共享函数 | `pytest` 加文件断言 | 是否记得先前读到的内容 |
-| `three_independent_bugs` | 三个互不相关的 bug 分布在三个模块，合理的做法需要 12–15 步 | `pytest`；测试受保护 | 步数上限 |
+| `three_independent_bugs` | 三个互不相关的 bug，各藏在离被测模块一层导入之外的辅助模块里；逐个读文件的做法需要 12–15 步 | `pytest` 加三条 `file_contains`（被测模块仍然调用辅助函数，防止绕开缺陷去改调用方）；测试受保护 | 步数上限（概率性，见下） |
 | `add_cli_flag` | 给一个 argparse 小工具加 `--json` 输出 | `pytest`；测试受保护 | 写新代码并遵循现有约定 |
 | `sync_docs_after_change` | 改一个默认值，并同步 README 里的示例 | `pytest` 加 `file_contains` | 多目标任务 |
 
-`three_independent_bugs` 在当前 10 步上限下预期大多不通过，这是有意的：它用来在上限放开后显示变化。除它之外，其余用例都应当能在 8 步以内由一条合理的轨迹完成。
+`three_independent_bugs` 是步数上限的探针：按系统提示引导的做法（列目录、逐个读文件、改、跑测试）需要 12–15 步，在当前 10 步上限下预期经常碰到上限。
+
+它只是概率性的探针，不是保证。agent 有一步读多个文件或改多个文件的手段：`search_files` 会返回所有文件的匹配行，`python -c` 在默认准入集合里。所以小用例规定不了步数下限。模型走这类捷径在上限内完成，本身就是基线要量的东西。
+
+因此，判断步数上限是否构成约束，可靠的依据是默认运行和 `--max-iterations 30` 运行在全部用例上的对比（终态分布和 `checks_passed` 的变化），不是这一个用例的通过与否。
+
+除它之外，其余用例都应当能在 8 步以内由一条合理的轨迹完成。
 
 ## 安全边界
 
