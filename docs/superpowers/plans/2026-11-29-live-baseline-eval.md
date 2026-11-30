@@ -1273,6 +1273,83 @@ git commit -m "feat(cli): add agent eval live and document the auto-approval exc
 
 ---
 
+### 整体审查后的修复（2026-11-30，Task 7 之后、Task 8 之前）
+
+整个分支的审查（`238f9bf..eb9f16b`）没有阻断性问题，但合并前和跑基线前各有要修的地方。下面每一项都先写失败的测试，再改实现。用例定义和报告 schema 的改动必须在基线跑出来之前完成，之后再改就得重跑基线。
+
+**Files:**
+- Modify: `src/agent/core/live_eval.py`、`src/agent/core/live_eval_judge.py`、`src/agent/core/live_eval_cases.py`、`src/agent/cli.py`
+- Modify: `tests/test_live_eval.py`、`tests/test_live_eval_judge.py`、`tests/test_live_eval_cases.py`、`tests/test_docs.py`
+- Modify: `README.md`、`CHANGELOG.md`
+
+**A. 判定用的解释器和模型用的是同一个（`live_eval.py`）**
+
+- `resolve_python()` 不再用 `shutil.which`。改为启动字面量 `python`：`subprocess.run(["python", "-c", "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"], capture_output=True, timeout=30)`，按 UTF-8 解码得到路径（路径里可能有非 ASCII 字符，所以不走 `print`）。启动失败、超时、退出码非 0、输出为空或解不出来，都抛同一条 `LivePreflightError`。然后照旧用这个路径执行 `-m pytest --version`。
+- 新增 `_interpreter_versions(python) -> tuple[str | None, str | None]`：用给定的解释器跑一次 `-c`，取 `sys.version_info[:3]` 和 `pytest.__version__`；任何失败都返回 `(None, None)`，不抛异常。在 `run_live_eval` 里和 `_code_revision()` 一起调用（创建存储目录之前），写进报告头的 `python_version` 和 `pytest_version`。
+- CLI 在没有 `--yes` 时打印的计划里加一行 `python: <路径>`，和 notice 一样先转成 ASCII。
+- 测试：把 `agent.core.live_eval.subprocess.run` 换成记录 argv 的假实现，断言第一次调用的 `argv[0]` 正好是 `"python"`，返回值是假实现报出的路径（即使 `shutil.which` 会给出别的），第二次调用用这个路径跑 `-m pytest --version`；报告头的两个版本号在 `python=sys.executable` 时等于当前进程的版本。
+
+**B. 一次没有用量的尝试不再让 token 总数变空（`report_record`）**
+
+- 三项 token 总数和缓存命中率只统计 `usage_available` 的尝试；`totals` 增加 `usage_attempts`（统计了几次）；一次都没有时三项总数和命中率为空。尝试级别不变：拿不到就是空。
+- CLI 汇总行加上 `usage_attempts: n/总数`。
+- 测试：三次尝试里一次没有用量，总数等于另外两次之和，`usage_attempts == 2`；全都没有时总数为空，`usage_attempts == 0`。
+
+**C. 控制字符不进终端（`cli.py` 的 `_ascii_bounded`）**
+
+- 先用 `unicode_escape` 转义（ESC、BEL、TAB、退格和反斜杠本身都会被转义），再限长。
+- 测试：`failure_detail` 里带 `\x1b[31m`、`\x07`、`\t`、`\b` 和中文时，进度行里除了分隔字段的 TAB 之外没有任何小于 0x20 的字符，字段个数和普通说明时相同；`live eval failed:` 和参数错误的消息同样如此。
+
+**D. 运行前的提示和 README 说清楚不是沙箱**
+
+- notice 加一句：`It is not sandboxed: that code runs with your OS permissions (files, network).`
+- README 的 Safety Model 那一条和 CHANGELOG：进程只移除工作区 `secrets.env` 的键和配置里的两个密钥变量；shell 环境里原有的其他凭据不会被移除，模型运行的代码会继承它们。
+
+**E. 冻结用例（`live_eval_cases.py`）**
+
+- `implement_from_spec`：测试文件加一条 `assert slugify("snake_case é") == "snake-case"`。参考解通过；用 `\W+` 或 `isalnum()` 写的实现不通过。加一条测试证明后者。
+- `locate_hidden_bug`：`test_timeout_comes_from_settings` 改名为 `test_custom_timeout`。`svc/app.py` 不设为受保护。加一条测试：`tests/test_app.py` 的内容里不出现 `settings`。
+- `sync_docs_after_change`：`FileNotContains("README.md", "60 秒")` 改成 `FileNotContains("README.md", "默认 TTL 是 60 秒")`。测试：README 改对了并且带一句“原来是 60 秒”的迁移说明时通过；仍写着“默认 TTL 是 60 秒”时不通过。
+
+**F. 报告头（`live_eval.py`）**
+
+- `header["cases"]` 改名为 `header["selected_cases"]`。
+- 新增 `header["cases_digest"]`：选中用例定义的 SHA-256 的前 16 位十六进制（对 `repr(selected)` 的 UTF-8 编码取哈希即可）。测试：同一组用例两次运行的值相同；改掉某个用例的 `task` 后不同；报告头里不再有 `cases` 这个键。
+
+**G. 判定（`live_eval_judge.py`）**
+
+- pytest 配置文件名的比较改成 `name.lower()`。测试：新建 `sub/PYTEST.TOML` 或 `Conftest.py` 记为 `protected_file_modified`。
+- pytest 不通过时，先对完整输出脱敏，再取末尾 2,000 字符。测试：一个跨在截断处的密钥不会以残片的形式出现在说明里。
+- 判定子进程的环境里加 `PYTHONIOENCODING=utf-8`（不用 `PYTHONUTF8`）。测试：失败的测试打印中文时，说明里是原样的中文。
+
+**H. `failure_detail` 保留末尾**
+
+- `_failure_detail`：第一条未通过判定的名字，加上它的说明的末尾 200 字符（被截时前面加 `...`）。受保护检查和 `harness_error` 的写法不变。完整的 2,000 字符仍在 `checks[].detail` 里。
+- 测试：2,000 字符的 pytest 说明，`failure_detail` 以 `pytest: ...` 开头、以说明的最后 200 字符结尾。
+
+**I. 每次尝试后都发布报告**
+
+- 每次尝试结束（`attempts.append` 之后、`on_attempt` 之前）发布一次，`aborted` 为 `"incomplete"`；`finally` 里照旧发布最终值。
+- 测试：在 `on_attempt` 里读磁盘上的 `report.json`，它存在、`aborted == "incomplete"`、尝试数等于已回调的次数；运行返回后 `aborted` 为空。
+
+**J. `cancelled` 之后不再继续**
+
+- `_run_attempt` 里，运行的终态是 `cancelled` 时，后面的判定或 trace 读取抛异常，这次尝试仍记为 `cancelled`（异常文本进 `failure_detail`），不记为 `harness_error`。
+- 测试：让 `judge` 抛异常，断言终态是 `cancelled`、报告的 `aborted` 是 `cancelled`、只跑了一次尝试。
+
+**K. 配置的 skill 没加载时给一行警告（`cli.py`）**
+
+- 先写测试确认现状：`default_skills` 里有一个只存在于工作区的 skill 时，尝试是悄悄少加载，还是直接 `harness_error`。如果是后者，这一项不用写代码，在报告里说明即可。如果是前者：运行结束后，配置里有而报告头 `skills` 里没有的名字，打印一行 `warning: configured skills not loaded in attempt workspaces: ...`（先转 ASCII）；没有任何一次尝试跑到 `run_once` 返回时不打印。
+
+**L. 其他**
+
+- `eval` 命令组的帮助文字同时提到 `run` 和 `live`。
+- README：预检要求改成“启动 `python` 能跑 `-m pytest`”；报告在每次尝试后重写，运行结束前带 `incomplete` 标记；汇总里的 token 只统计有用量的尝试。`tests/test_docs.py` 的文档锁随之更新。
+
+每一项做完跑相关测试，全部做完跑全量：`PYTHONPATH=src .venv/Scripts/python.exe -m pytest -q`，再 `git diff --check`。
+
+---
+
 ### Task 8: 跑出第一份基线（需要用户在场）
 
 这一步调用真实模型，会产生费用，并且会在本机无人值守地执行模型修改过的代码。**执行前必须得到用户当次的明确同意**，不能由执行者自行决定。
@@ -1285,7 +1362,9 @@ git commit -m "feat(cli): add agent eval live and document the auto-approval exc
 - [ ] **Step 1: 确认前提**
 
 Run: `python -m agent.cli eval live --cwd .`
-Expected: 退出码 2，输出里是日常使用的 provider 和模型、`cases: 10`、`repeat: 3`、`max model calls: 300`。把这段输出给用户看，并征得同意。
+Expected: 退出码 2，输出里是日常使用的 provider 和模型、`cases: 10`、`repeat: 3`、`max model calls: 300`，以及 `python:` 一行——这是模型发出的 `python -m pytest` 和判定实际会用的解释器（在 Windows 的 venv 里是 venv 的基础解释器，不是 venv 自己的）。它必须装有 pytest，否则预检退出 2。把这段输出给用户看，并征得同意。
+
+本机 PATH 上的 `python` 是 WindowsApps 的占位程序，所以下面命令里的 `python` 要换成 `.venv\Scripts\python.exe`，并设置 `PYTHONPATH=src`。
 
 - [ ] **Step 2: 默认配置跑一次**
 
@@ -1300,6 +1379,18 @@ Expected: 退出码 0。
 - [ ] **Step 4: 把结果写进验收文档**
 
 `docs/verification/live-baseline-eval.md` 包含：运行日期；两次运行的报告头（provider、model、`native_tools`、`mode`、步数上限、`code_revision`、skills）；每次运行每个用例的 `passed` 和 `checks_passed` 次数；终态分布；模型调用和 Tool 调用的总数与均值；三项 token 总数和缓存命中率；一段对比两次运行的说明（哪些用例因步数放开而变化）；spec 里“如何读结果”的两条注意事项。不写入 `base_url`、密钥或任何模型输出。
+
+报告头还要抄 `python_version`、`pytest_version`、`cases_digest`、`selected_cases`，汇总要抄 `usage_attempts`。另外写明这些数字的口径，免得以后对比时读错：
+
+- `errors` 包含步数上限时循环合成的那条 observation，也包含解析失败。
+- 每次尝试的 `duration_ms` 包含判定的时间。
+- 模型调用和 Tool 调用的均值，分母是全部尝试，包括一次调用都没发出的。
+- 自动批准的命令数包含随后被准入策略拒绝的命令。
+- client 内部的 HTTP 重试不计入模型调用数。
+- 评测走非流式路径，单次调用超时 60 秒。
+- 步数对捷径敏感：模型用 `search_files` 或 `python -c` 一步做完多件事时，步数会明显变少。
+- `anthropic` 和 OpenAI 兼容 provider 缺密钥时预检不拦，表现为第一次尝试 `provider_error` 中止。
+- 判定不防蓄意对抗（见 spec“判定规则”）；尝试目录保留着，可疑时去看。
 
 - [ ] **Step 5: 在文档导航里加入口并提交**
 

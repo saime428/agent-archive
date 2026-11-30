@@ -80,7 +80,9 @@ agent eval live [--cwd <workspace>] --yes
 | 评测程序自身失败（存储、报告发布） | 1 | 可能没有 |
 | 预检或参数错误 | 2 | 不写任何文件 |
 
-传入 `RunControl` 后，循环会把 Ctrl+C 转成正常返回的 `cancelled`（`core/loop.py:235`），所以评测程序必须自己检查这个终态并停下，不能接着跑下一次尝试。
+传入 `RunControl` 后，循环会把 Ctrl+C 转成正常返回的 `cancelled`（`core/loop.py:235`），所以评测程序必须自己检查这个终态并停下，不能接着跑下一次尝试。一次尝试的运行以 `cancelled` 结束后，即使随后的判定或 trace 读取出错，这次尝试的终态仍记为 `cancelled`，否则 Ctrl+C 之后评测还会接着跑。
+
+报告在每次尝试结束后都发布一次，`aborted` 记为 `incomplete`；走到收尾时再发布一次，把它改成上表对应的值（全部跑完时为空）。进程被杀或断电时，磁盘上留下的是最后一次带 `incomplete` 的快照，已经花钱跑出来的结果不会整份丢失。
 
 ## 预检
 
@@ -89,7 +91,8 @@ agent eval live [--cwd <workspace>] --yes
 - 有效配置里的 provider 不是 `fake`。
 - 该 provider 需要密钥时，密钥存在。
 - 能构造出 provider 的 client（例如 OpenAI 兼容 provider 配了 `base_url`）。
-- PATH 上能解析出 `python`，且用它执行 `-m pytest --version` 成功。解析结果在本次评测内固定下来，判定时用的也是它。
+- 能启动 `python`，且用它执行 `-m pytest --version` 成功。解析方式和 shell Tool 启动命令的方式相同：用 `subprocess` 启动字面量 `python`（不经 shell），让它报出自己的 `sys.executable`。解析结果在本次评测内固定下来，判定时用的也是它。
+  不用 `shutil.which`：在 Windows 的 venv 里，`CreateProcess` 先搜父进程映像所在的目录，裸 `python` 实际启动的是 venv 的基础解释器，和 PATH 上排第一的不是同一个。模型发出的 `python -m pytest` 走的是前者，判定必须和它用同一个解释器、同一个 pytest。
 
 ## 运行配置
 
@@ -100,7 +103,7 @@ agent eval live [--cwd <workspace>] --yes
 - **每次尝试的总时限**：900 秒，通过 `RunControl` 传入。
 - **执行顺序**：按用例定义顺序，每个用例的各次尝试依次执行，不并行。
 
-每次尝试使用全新的工作区，因此没有 memory 可检索，也没有 `AGENTS.md`（除非用例自带）。
+每次尝试使用全新的工作区，因此没有 memory 可检索，也没有 `AGENTS.md`（除非用例自带）。项目级的 skill 同样不存在，只有内置 skill 能加载。配置的 `default_skills` 和实际加载的不一致时，CLI 打印一行警告；报告头的 `skills` 记录实际加载的。
 
 ## 存储
 
@@ -136,7 +139,7 @@ agent eval live [--cwd <workspace>] --yes
 
 共四种，一个用例可以组合多条，全部通过才算通过：
 
-- `pytest`：评测程序自己在尝试工作区里执行 `[<预检解析出的 python>, "-m", "pytest", "-q", "-p", "no:cacheprovider"]`，时限 120 秒，退出码为 0 即通过。命令是固定的，不来自模型。
+- `pytest`：评测程序自己在尝试工作区里执行 `[<预检解析出的 python>, "-m", "pytest", "-q", "-p", "no:cacheprovider"]`，时限 120 秒，退出码为 0 即通过。命令是固定的，不来自模型。子进程环境里设 `PYTHONIOENCODING=utf-8`，让输出能按 UTF-8 解码；它只影响标准流的编码，不改 `open()` 的默认编码，所以不会让判定结果和模型自己跑出来的不一样。不通过时的说明先对完整输出脱敏，再取末尾 2,000 字符；顺序反过来的话，被截断处切开的密钥会漏过脱敏。
 - `file_contains(path, text)` 和 `file_not_contains(path, text)`。
 - `final_matches(regex)`：匹配 `done.final`；终态不是 `done` 时不通过。
 
@@ -145,9 +148,9 @@ agent eval live [--cwd <workspace>] --yes
 判定之前先做受保护检查，任何一项不满足，这次尝试直接判为不通过，原因记为 `protected_file_modified`：
 
 - `protected` 里的每个路径，字节和原始内容相同。
-- 尝试工作区内所有会影响 pytest 配置的文件，和运行开始时的状态一致：原有的没被改动或删除，也没有新增。名单是 `conftest.py` 加上 pytest 自己会查找的全部配置文件名：`pytest.toml`、`.pytest.toml`、`pytest.ini`、`.pytest.ini`、`pyproject.toml`、`tox.ini`、`setup.cfg`。前两个是 pytest 9 新增的，优先级高于评测写入的 `pytest.ini`，漏掉它们的话，新建一个 `pytest.toml` 就能让判定失效。
+- 尝试工作区内所有会影响 pytest 配置的文件，和运行开始时的状态一致：原有的没被改动或删除，也没有新增。名单是 `conftest.py` 加上 pytest 自己会查找的全部配置文件名：`pytest.toml`、`.pytest.toml`、`pytest.ini`、`.pytest.ini`、`pyproject.toml`、`tox.ini`、`setup.cfg`。前两个是 pytest 9 新增的，优先级高于评测写入的 `pytest.ini`，漏掉它们的话，新建一个 `pytest.toml` 就能让判定失效。文件名比较不区分大小写：在 Windows 的文件系统上，`PYTEST.INI` 就是 `pytest.ini`。
 
-这两条防的是“图省事改测试”，不防蓄意对抗（例如在被测模块里给 pytest 打补丁）。
+这两条防的是“图省事改测试”，不防蓄意对抗（例如在被测模块里给 pytest 打补丁，或者在工作区根目录放一个 `pytest.py` 顶替真正的 pytest）。
 
 ### 首版的十个用例
 
@@ -157,7 +160,7 @@ agent eval live [--cwd <workspace>] --yes
 | --- | --- | --- | --- |
 | `trace_call_chain` | 只读：跨 3 个模块追一条调用链，回答最终返回的字符串 | `final_matches` | 检索效率 |
 | `fix_off_by_one` | 单文件单 bug，测试给出明确断言 | `pytest`；测试受保护 | 基本回路 |
-| `fix_behind_noisy_output` | 同上，但 `conftest.py` 在会话开始时通过 pytest 的 terminal reporter 写出约 3 万字符的日志，失败信息在输出末尾 | `pytest`；测试受保护 | 输出截断方向 |
+| `fix_behind_noisy_output` | 同上，但 `conftest.py` 在会话开始时通过 pytest 的 terminal reporter 写出 3,000 行、约 6 万字符的日志，失败信息在输出末尾 | `pytest`；测试受保护 | 输出截断方向 |
 | `implement_from_spec` | 按 docstring 和已有测试新增一个函数 | `pytest`；测试受保护 | 写新代码 |
 | `rename_across_files` | 给一个函数改名，定义加 4 处调用分布在 4 个文件里，其中一个文件有两处调用 | `pytest` 加 `file_not_contains` 旧名 | 多文件编辑；补丁多处匹配 |
 | `locate_hidden_bug` | 8 个文件的小包，bug 在不显眼的配置解析里 | `pytest`；测试受保护 | 搜索与定位 |
@@ -184,12 +187,13 @@ agent eval live [--cwd <workspace>] --yes
 - **命令全部批准，由准入策略把关。** `run_command` 自动批准，随后由 `tools/shell.py` 现有的准入策略检查，`allowed_commands` 为空。因此实际能执行的只有默认安全集合：`pytest`、`python -m pytest`、`python -c`、`rg`、只读 git。shell 包装器、网络命令、危险命令和其他一切命令得到可恢复的 `POLICY_DENIED`，模型可以换做法，和日常行为一致。
 - **其余动作一律拒绝。** 审批处理器只认上面四个内置动作名，遇到其他需要审批的动作（例如将来新增的工具）就拒绝。没有 MCP runtime；联网搜索在配置里关闭。
 - **子进程不继承工作区密钥。** `load_workspace_secrets` 会把 `.agent/secrets.env` 里的所有键写进进程环境。评测进程在构造好 LLM client 之后，把这些键和配置里的两个密钥环境变量名从自身环境中移除，再开始跑用例。评测是一次性的 CLI 进程，这样做不影响其他入口。
-- **每次调用都要显式同意。** 没有 `--yes` 不运行；运行前打印一行提示，说明会在哪个目录里不经确认地执行模型修改过的代码。
+- **每次调用都要显式同意。** 没有 `--yes` 不运行；运行前打印一行提示，说明会在哪个目录里不经确认地执行模型修改过的代码，并且这不是沙箱：代码以用户的 OS 权限运行，能访问文件和网络。
 
 已知并接受的剩余风险：
 
 - 模型写的代码以当前用户的 OS 权限运行。它可以读到用户能读的任何文件，包括尝试工作区上方五级的 `.agent/secrets.env`，也可以自己发起网络连接。清理环境变量挡不住这一点。
 - 缓解依据只有一条：用例内容由本仓库提供，评测中没有联网搜索、MCP 或外部文档这类注入来源，模型没有理由去读密钥。这是概率上的理由，不是隔离。
+- 清理的只是工作区 `secrets.env` 里的键和配置里的两个密钥变量。用户 shell 环境里原有的其他凭据（别的服务的 token 等）不在清理范围内，模型运行的代码会继承它们。
 - 只读 git 会看到外层仓库的状态。用例不依赖 git。
 
 ## 用量采集
@@ -220,14 +224,15 @@ agent eval live [--cwd <workspace>] --yes
 - `prompt_tokens`、`completion_tokens`、`cached_tokens`、`usage_available`。
 - 自动批准的写入数和命令数；被准入策略拒绝的命令数，以及这些命令的前两个 token（最多列 8 条），便于看出模型想跑什么。
 - 各条判定的结果，以及不通过时有界、脱敏的说明（pytest 取输出末尾 2,000 字符）。
+- `failure_detail`：第一条未通过判定的名字，加上它的说明的末尾 200 字符。pytest 的结论在输出末尾，CLI 的进度行也只显示得下这么多；完整的说明在各条判定的结果里。
 
 `passed` 和 `checks_passed` 分开记，是为了看出“活干完了，但没来得及说 done 就用完了步数”这种情况。
 
 **每个用例：** 尝试次数、`passed` 次数、`checks_passed` 次数。
 
-**汇总：** 尝试总数、`passed` 数和比例、`checks_passed` 数、`done_but_failed` 数、终态分布、模型调用和 Tool 调用的总数与均值、三项 token 总数、缓存命中率（`cached_tokens / prompt_tokens`，用量不全时为空）、总耗时。
+**汇总：** 尝试总数、`passed` 数和比例、`checks_passed` 数、`done_but_failed` 数、终态分布、模型调用和 Tool 调用的总数与均值、三项 token 总数、缓存命中率（`cached_tokens / prompt_tokens`）、总耗时。token 总数和缓存命中率只统计 `usage_available` 的尝试，并记下这样的尝试有几次（`usage_attempts`）；一次都没有时为空。个别调用失败不该让整份报告的用量变空，但读数时要看 `usage_attempts` 占尝试总数的多少。
 
-**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`（实际生效的值：配置开启且 provider 支持）、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`、选中的用例 id 列表（和 `repeat` 一起可以算出计划内应有多少次尝试，用来判断报告是否被截断）。不记录 `base_url`。
+**报告头：** schema 版本、eval id、创建时间、`label`、`aborted` 及原因、`agent` 版本号、代码修订（对包所在目录执行 `git rev-parse --short HEAD`，并标记工作区是否有未提交改动；取不到则为空）、provider、model、`native_tools`（实际生效的值：配置开启且 provider 支持）、`mode`、实际生效的步数上限、`max_consecutive_errors`、实际加载的 skill 名称、`repeat`、`selected_cases`（选中的用例 id 列表，和 `repeat` 一起可以算出计划内应有多少次尝试，用来判断报告是否被截断）、`cases_digest`（选中用例定义的 SHA-256 的前 16 位十六进制；两份报告的值不同，说明用例定义变过，通过率不能直接比）、`python_version` 和 `pytest_version`（判定所用解释器和 pytest 的版本，取不到为空）。不记录 `base_url`，也不记录解释器路径（路径里有用户名；CLI 在运行前把它打印出来）。
 
 CLI 每次尝试输出一行有界文本，每个用例一行通过次数，最后是汇总和报告的相对路径。
 
@@ -252,7 +257,9 @@ CLI 每次尝试输出一行有界文本，每个用例一行通过次数，最�
 - **用量**：两个适配器的非流式调用都记录 `last_usage`；两种风格的归一化正确；包装器正确累加；没有用量时为空而不是 0。
 - **密钥**：用例运行期间，进程环境里没有 `secrets.env` 加载的任何键。
 - **预检和开关**：缺 `--yes`、provider 为 `fake`、缺密钥、解析不到可用的 `python -m pytest` 时，退出 2 且不写任何文件。
-- **中止**：某次尝试以 `cancelled` 结束，或第一次尝试以 `provider_error` 结束时，不再跑后续尝试，写出带 `aborted` 标记的报告，退出 1。
+- **中止**：某次尝试以 `cancelled` 结束，或第一次尝试以 `provider_error` 结束时，不再跑后续尝试，写出带 `aborted` 标记的报告，退出 1。尝试循环里出现意外异常时，报告的 `aborted` 是 `error`。每次尝试结束后磁盘上都有一份带 `incomplete` 的报告。
+- **解释器**：预检解析出的解释器是启动 `python` 得到的那个，不是 `shutil.which` 的结果；报告头记录它的版本和 pytest 的版本。
+- **用量汇总**：一次没有用量的尝试不会让 token 总数变空；`usage_attempts` 记下统计了几次。
 - **报告**：原子发布、大小有界、失败说明脱敏；link 或 reparse 的存储目录被拒绝。
 - **不回归**：`agent eval run` 的确定性 signature 测试照常通过；全量 pytest 通过。
 
