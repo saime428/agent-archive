@@ -320,8 +320,8 @@ def _run_attempt(case: LiveCase, number: int, eval_dir: Path, llm: MeteredLLM, p
 
 def _code_revision() -> tuple[str | None, bool | None]:
     # Bytes, not text: undecodable git output must not cost the report.
-    root = Path(agent.__file__).resolve().parent
     try:
+        root = Path(agent.__file__).resolve().parent
         head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=root, capture_output=True,
                               timeout=10, check=True).stdout.strip()
         status = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain"], cwd=root,
@@ -362,6 +362,8 @@ def run_live_eval(
         raise LivePreflightError(
             f"Could not create the provider client: {_safe_detail(_exception_text(exc))}"
         ) from exc
+    # Before storage, so a Ctrl+C while git runs leaves no directory behind.
+    code_revision, code_dirty = _code_revision()
     # 3. Storage.
     eval_id = "live_" + uuid.uuid4().hex[:12]
     try:
@@ -371,7 +373,6 @@ def run_live_eval(
     # 4. Scrub keys so tools and the judge's pytest cannot read them.
     for key in (*secret_keys, config.api_key_env, config.deepseek_api_key_env):
         os.environ.pop(key, None)
-    code_revision, code_dirty = _code_revision()
     # 5-6. Attempts and abort rules.
     attempts: list[AttemptResult] = []
     skills: list[str] | None = None
@@ -393,6 +394,9 @@ def run_live_eval(
                 break
     except KeyboardInterrupt:
         aborted = "cancelled"
+    except BaseException:
+        aborted = "error"
+        raise
     finally:
         # 7. Publish on every exit path; any other exception propagates after publishing.
         header = {
@@ -408,6 +412,7 @@ def run_live_eval(
             "max_consecutive_errors": pinned.max_consecutive_errors,
             "skills": skills or [],
             "repeat": repeat,
+            "cases": [case.case_id for case in selected],
         }
         report = LiveEvalReport(eval_id, created_at, eval_dir / "report.json", header, tuple(attempts), aborted,
                                 _duration_ms(perf_counter() - started))

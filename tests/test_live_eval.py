@@ -432,15 +432,49 @@ def test_code_revision_is_taken_before_the_first_attempt(tmp_path: Path, monkeyp
     assert "git" not in order[order.index("materialize"):]
 
 
-def test_report_is_published_even_when_the_attempt_callback_raises(tmp_path: Path) -> None:
+def test_report_cut_short_by_a_callback_error_says_so(tmp_path: Path) -> None:
     def boom(_attempt):
         raise UnicodeEncodeError("gbk", "x", 0, 1, "cannot encode")
 
     with pytest.raises(UnicodeEncodeError):
-        _eval(tmp_path, [write("note.txt", "done\n")], on_attempt=boom)
+        _eval(tmp_path, [write("note.txt", "done\n")], on_attempt=boom, repeat=2)
     reports = list((tmp_path / ".agent" / "evals").glob("live_*/report.json"))
     assert len(reports) == 1
-    assert len(json.loads(reports[0].read_text(encoding="utf-8"))["attempts"]) == 1
+    payload = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert payload["aborted"] == "error"
+    assert len(payload["attempts"]) == 1
+    assert (payload["header"]["cases"], payload["header"]["repeat"]) == (["note"], 2)
+
+
+def test_header_lists_the_selected_cases_in_run_order(tmp_path: Path) -> None:
+    other = LiveCase(case_id="other", task="write done into note.txt", fixtures=(("note.txt", "todo\n"),),
+                     checks=(FileContains("note.txt", "done"),), solution=(("note.txt", "done\n"),))
+    full = _eval(tmp_path, [], cases=(NOTE, other))
+    assert json.loads(full.report_path.read_text(encoding="utf-8"))["header"]["cases"] == ["note", "other"]
+    picked = _eval(tmp_path, [], cases=(NOTE, other), only=("other",))
+    payload = json.loads(picked.report_path.read_text(encoding="utf-8"))
+    assert payload["header"]["cases"] == ["other"]
+    assert [attempt["case_id"] for attempt in payload["attempts"]] == ["other"]
+
+
+def test_code_revision_reads_the_checkout_without_optional_locks_and_before_storage(tmp_path: Path, monkeypatch) -> None:
+    git_calls: list[list[str]] = []
+    storage_existed: list[bool] = []
+    real_run = live_eval.subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if argv and argv[0] == "git":
+            git_calls.append(list(argv))
+            storage_existed.append((tmp_path / ".agent").exists())
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(live_eval.subprocess, "run", fake_run)
+    report = _eval(tmp_path, [])
+    assert ["git", "--no-optional-locks", "status", "--porcelain"] in git_calls
+    assert storage_existed and not any(storage_existed)
+    header = json.loads(report.report_path.read_text(encoding="utf-8"))["header"]
+    assert isinstance(header["code_revision"], str) and header["code_revision"]
+    assert header["code_dirty"] in (True, False)
 
 
 def test_unreadable_secrets_file_is_a_preflight_error_and_writes_nothing(tmp_path: Path, monkeypatch) -> None:
