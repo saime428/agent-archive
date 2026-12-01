@@ -52,7 +52,7 @@
 - **用例定义：Python 字面量。** 和现有 `_REFERENCE_CASES` 一致，放在独立模块里。没有选“目录加包数据”，因为用例里有故意失败的测试文件，放在源码树里可能被仓库自己的 pytest 收集，还要改打包配置。
 - **用量采集：client 上的 `last_usage` 加评测侧的包装器。** 没有选“把 usage 穿过 `run_once` 写进 summary”，那是后续“用量统计”切片的事，而且会改动被量的循环。
 - **用量采集覆盖两个适配器。** 工作区当前的日常配置走 Anthropic 适配器，只采集 OpenAI 兼容适配器的话，基线里 token 和缓存命中率会全空。
-- **验证和预检用同一个解释器。** 都用 PATH 上解析出的 `python`，而不是运行 agent 的解释器。pytest 只在 `dev` 可选依赖里，两个解释器不一致时，环境问题会被记成模型失败。
+- **验证和预检用同一个解释器。** 都用 shell Tool 启动 `python` 时实际得到的那个解释器：Windows 上是运行 agent 的解释器，其他平台是 PATH 上解析出的 `python`。pytest 只在 `dev` 可选依赖里，两个解释器不一致时，环境问题会被记成模型失败。
 - **pytest 配置文件一律视为受保护。** 否则模型可以靠新增 `conftest.py` 或改 `pytest.ini` 跳过测试得分。
 - **中途中止也写报告。** 标记为未完成，退出码 1。
 
@@ -91,8 +91,9 @@ agent eval live [--cwd <workspace>] --yes
 - 有效配置里的 provider 不是 `fake`。
 - 该 provider 需要密钥时，密钥存在。
 - 能构造出 provider 的 client（例如 OpenAI 兼容 provider 配了 `base_url`）。
-- 能启动 `python`，且用它执行 `-m pytest --version` 成功。解析方式和 shell Tool 启动命令的方式相同：用 `subprocess` 启动字面量 `python`（不经 shell），让它报出自己的 `sys.executable`。解析结果在本次评测内固定下来，判定时用的也是它。
-  不用 `shutil.which`：在 Windows 的 venv 里，`CreateProcess` 先搜父进程映像所在的目录，裸 `python` 实际启动的是 venv 的基础解释器，和 PATH 上排第一的不是同一个。模型发出的 `python -m pytest` 走的是前者，判定必须和它用同一个解释器、同一个 pytest。
+- 能启动 `python`，且用它执行 `-m pytest --version` 成功。解析方式和 shell Tool 启动命令的方式相同：把 `python` 交给 shell Tool 的 `launch_argv`，再用 `subprocess` 启动（不经 shell），让它报出自己的 `sys.executable`。解析结果在本次评测内固定下来，判定时用的也是它。
+  `launch_argv` 在 Windows 上把裸 `python`（或 `python.exe`）换成运行 agent 的解释器（`sys.executable`）；其他平台不改，由 PATH 解析，已激活的 venv 照常生效。Windows 要换，是因为 `CreateProcess` 先搜父进程映像所在的目录：在 venv 里，裸 `python` 启动的是 venv 的基础解释器，没有 venv 里装的包，和 PATH 上排第一的也不是同一个。
+  不用 `shutil.which`：它给出的是 PATH 上排第一的 `python`，在 Windows 上不是模型发出的 `python -m pytest` 实际启动的那个。判定必须和模型的命令用同一个解释器、同一个 pytest。
 
 ## 运行配置
 
@@ -258,7 +259,7 @@ CLI 每次尝试输出一行有界文本，每个用例一行通过次数，最�
 - **密钥**：用例运行期间，进程环境里没有 `secrets.env` 加载的任何键。
 - **预检和开关**：缺 `--yes`、provider 为 `fake`、缺密钥、解析不到可用的 `python -m pytest` 时，退出 2 且不写任何文件。
 - **中止**：某次尝试以 `cancelled` 结束，或第一次尝试以 `provider_error` 结束时，不再跑后续尝试，写出带 `aborted` 标记的报告，退出 1。尝试循环里出现意外异常时，报告的 `aborted` 是 `error`。每次尝试结束后磁盘上都有一份带 `incomplete` 的报告。
-- **解释器**：预检解析出的解释器是启动 `python` 得到的那个，不是 `shutil.which` 的结果；报告头记录它的版本和 pytest 的版本。
+- **解释器**：预检解析出的解释器是 shell Tool 启动 `python` 得到的那个（Windows 上是运行 agent 的解释器），不是 `shutil.which` 的结果；报告头记录它的版本和 pytest 的版本。
 - **用量汇总**：一次没有用量的尝试不会让 token 总数变空；`usage_attempts` 记下统计了几次。
 - **报告**：原子发布、大小有界、失败说明脱敏；link 或 reparse 的存储目录被拒绝。
 - **不回归**：`agent eval run` 的确定性 signature 测试照常通过；全量 pytest 通过。

@@ -4,6 +4,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -114,7 +115,7 @@ def execute_run_command(
             )
         _validate_path_arguments(argv, sandbox)
         process = subprocess.Popen(
-            argv,
+            launch_argv(argv),
             cwd=cwd,
             shell=False,
             stdout=subprocess.PIPE,
@@ -215,6 +216,15 @@ def _communicate(
 
 def _stop_process_tree(process: subprocess.Popen) -> str | None:
     return stop_process_tree(process)
+
+
+def launch_argv(argv: list[str]) -> list[str]:
+    # Windows searches the parent image's directory before PATH, so inside a venv a bare `python` starts the venv's
+    # base interpreter, without the venv's packages. Start the agent's own interpreter instead. Elsewhere a bare
+    # `python` is looked up on PATH, which already honours an activated venv.
+    if os.name == "nt" and sys.executable and argv[0].lower() in {"python", "python.exe"}:
+        return [sys.executable, *argv[1:]]
+    return argv
 
 
 def process_group_kwargs() -> dict[str, bool | int]:

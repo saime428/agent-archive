@@ -198,6 +198,21 @@ def test_terminal_validates_argv_and_timeout_before_start(
         runtime.close()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="CreateProcess searches the parent image directory first")
+def test_terminal_starts_bare_python_as_the_agent_interpreter_on_windows(tmp_path: Path) -> None:
+    _enable_terminal(tmp_path)
+    runtime = TerminalRuntime(tmp_path)
+    probe = "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"
+    try:
+        started = runtime.start(argv=["python", "-c", probe], cwd=".", timeout_seconds=10)
+        final, events = _wait_for(runtime, str(started["terminal_id"]), status={"completed"}, timeout=10.0)
+
+        assert final["exit_code"] == 0
+        assert "".join(str(event["text"]) for event in events if event["stream"] == "stdout") == sys.executable
+    finally:
+        runtime.close()
+
+
 def test_terminal_marks_nonzero_exit_and_rejects_stale_input(tmp_path: Path) -> None:
     _enable_terminal(tmp_path)
     runtime = TerminalRuntime(tmp_path)

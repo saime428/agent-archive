@@ -26,6 +26,7 @@ from agent.llm.base import ProviderCapabilities, resolve_capabilities
 from agent.llm.factory import PROVIDER_REGISTRY, make_llm
 from agent.llm.usage import Usage, normalize_usage
 from agent.secrets import workspace_secret_keys
+from agent.tools.shell import launch_argv
 
 SCHEMA_VERSION = "agent-live-eval-v1"
 MAX_REPORT_BYTES = 1024 * 1024
@@ -46,12 +47,12 @@ class LivePreflightError(ValueError):
 
 
 def resolve_python() -> str:
-    # Launch the literal `python` the way the shell tool does (no shell): on Windows inside a venv that searches the
-    # parent image's directory first, not PATH order. The judge must use what the model's `python -m pytest` gets.
+    # Launch `python` exactly as the shell tool does (launch_argv, no shell), so the judge uses the interpreter the
+    # model's `python -m pytest` gets: the agent's own on Windows, the first `python` on PATH elsewhere.
     message = "Live eval needs a `python` that can run `python -m pytest`; activate the environment that has pytest."
     probe = "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"
     try:
-        found = subprocess.run(["python", "-c", probe], capture_output=True, timeout=30)
+        found = subprocess.run(launch_argv(["python", "-c", probe]), capture_output=True, timeout=30)
         path = found.stdout.decode("utf-8").strip() if found.returncode == 0 else ""
         if not path:
             raise LivePreflightError(message)

@@ -75,17 +75,23 @@ def test_approve_action_only_knows_the_four_builtin_actions(name: str, expected:
     assert approve_action(_internal(name)) is expected
 
 
+def _is_python_lookup(argv) -> bool:
+    # argv[0] is `python` or, on Windows, the agent's own interpreter (launch_argv), so match the probe instead.
+    return len(argv) == 3 and argv[1] == "-c" and "sys.executable" in argv[2]
+
+
 def _fake_python(monkeypatch, path: str = sys.executable, *, fail: BaseException | None = None) -> list[list[str]]:
     """Fake only the interpreter lookup and its pytest probe; every other subprocess call is real."""
     real_run = live_eval.subprocess.run
     calls: list[list[str]] = []
 
     def fake_run(argv, *args, **kwargs):
-        if argv and (argv[0] == "python" or list(argv[1:]) == ["-m", "pytest", "--version"]):
+        lookup = _is_python_lookup(argv)
+        if lookup or list(argv[1:]) == ["-m", "pytest", "--version"]:
             calls.append(list(argv))
             if fail is not None:
                 raise fail
-            out = path.encode("utf-8") if argv[0] == "python" else b"pytest 9"
+            out = path.encode("utf-8") if lookup else b"pytest 9"
             return subprocess.CompletedProcess(argv, 0, out, b"")
         return real_run(argv, *args, **kwargs)
 
@@ -673,21 +679,23 @@ def test_cli_turns_an_unexpected_failure_into_a_bounded_message(tmp_path: Path, 
 # --- whole-branch review fixes ---------------------------------------------------------------------------------
 
 
-def test_resolve_python_launches_bare_python_and_uses_the_path_it_reports(monkeypatch) -> None:
+def test_resolve_python_launches_python_like_the_shell_tool_and_uses_the_path_it_reports(monkeypatch) -> None:
     import shutil
+
+    from agent.tools.shell import launch_argv
 
     monkeypatch.setattr(shutil, "which", lambda _name: r"C:\elsewhere\python.exe")
     reported = "C:\\用户\\base\\python.exe"
     calls = _fake_python(monkeypatch, reported)
     assert live_eval.resolve_python() == reported
-    assert calls[0][0] == "python" and calls[0][1] == "-c"
+    assert calls[0][:2] == launch_argv(["python", "-c"])
     assert calls[1] == [reported, "-m", "pytest", "--version"]
 
 
 @pytest.mark.parametrize("mode", ["launch", "timeout", "exit", "empty", "undecodable", "pytest", "pytest-timeout"])
 def test_resolve_python_failures_are_one_preflight_error(monkeypatch, mode: str) -> None:
     def fake_run(argv, *args, **kwargs):
-        lookup = argv[0] == "python"
+        lookup = _is_python_lookup(argv)
         if lookup and mode == "launch":
             raise FileNotFoundError("python")
         if (lookup and mode == "timeout") or (not lookup and mode == "pytest-timeout"):

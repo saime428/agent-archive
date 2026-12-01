@@ -410,6 +410,30 @@ def test_command_policy_still_admits_read_only_commands(argv) -> None:
     assert _policy_denial(argv) is None
 
 
+def test_launch_argv_only_rewrites_a_bare_python_on_windows() -> None:
+    assert shell_tool.launch_argv(["pytest", "-q"]) == ["pytest", "-q"]
+    assert shell_tool.launch_argv(["python3", "-V"]) == ["python3", "-V"]
+    assert shell_tool.launch_argv([r"C:\other\python.exe", "-V"]) == [r"C:\other\python.exe", "-V"]
+    expected = sys.executable if os.name == "nt" else "python"
+    assert shell_tool.launch_argv(["python", "-V"]) == [expected, "-V"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="CreateProcess searches the parent image directory first")
+def test_run_command_starts_bare_python_as_the_agent_interpreter_on_windows(tmp_path) -> None:
+    context = RunContext.create("run", cwd=tmp_path, run_id="run_shell")
+    probe = "import sys; sys.stdout.buffer.write(sys.executable.encode('utf-8'))"
+    action = _parse_run_command(
+        context,
+        {"argv": ["python", "-c", probe], "cwd": None, "timeout_seconds": 10},
+    )
+
+    observation = execute_run_command(action, context, WorkspaceSandbox(tmp_path), observation_index=1)
+
+    assert observation.data is not None
+    assert observation.data["stdout"] == sys.executable
+    assert observation.data["argv"][0] == "python"
+
+
 def test_run_command_executes_allowlisted_python_script(tmp_path) -> None:
     (tmp_path / "script.py").write_text("print('allowed')\n", encoding="utf-8")
     context = RunContext.create("run", cwd=tmp_path, run_id="run_shell")

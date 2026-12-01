@@ -1362,7 +1362,7 @@ git commit -m "feat(cli): add agent eval live and document the auto-approval exc
 - [ ] **Step 1: 确认前提**
 
 Run: `python -m agent.cli eval live --cwd .`
-Expected: 退出码 2，输出里是日常使用的 provider 和模型、`cases: 10`、`repeat: 3`、`max model calls: 300`，以及 `python:` 一行——这是模型发出的 `python -m pytest` 和判定实际会用的解释器（在 Windows 的 venv 里是 venv 的基础解释器，不是 venv 自己的）。它必须装有 pytest，否则预检退出 2。把这段输出给用户看，并征得同意。
+Expected: 退出码 2，输出里是日常使用的 provider 和模型、`cases: 10`、`repeat: 3`、`max model calls: 300`，以及 `python:` 一行——这是模型发出的 `python -m pytest` 和判定实际会用的解释器（在 Windows 上是运行 agent 的解释器，从 venv 启动时就是 venv 自己的；其他平台是 PATH 上的 `python`）。它必须装有 pytest，否则预检退出 2。把这段输出给用户看，并征得同意。
 
 本机 PATH 上的 `python` 是 WindowsApps 的占位程序，所以下面命令里的 `python` 要换成 `.venv\Scripts\python.exe`，并设置 `PYTHONPATH=src`。
 

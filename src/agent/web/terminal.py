@@ -15,6 +15,7 @@ from agent.config import load_config
 from agent.policy.sandbox import WorkspaceSandbox
 from agent.tools.shell import (
     command_policy_denial,
+    launch_argv,
     process_group_kwargs,
     stop_process_tree,
     validate_command_paths,
@@ -96,7 +97,7 @@ class TerminalRuntime:
             if self._state is not None and self._state.status == "running":
                 raise ValueError("A terminal process is already running.")
             process = subprocess.Popen(
-                command,
+                launch_argv(command),
                 cwd=resolved_cwd,
                 shell=False,
                 stdin=subprocess.PIPE,
