@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import time
@@ -79,6 +80,11 @@ GIT_READ_ONLY_SUBCOMMANDS = {
     "show",
     "status",
 }
+# --output writes a file; the rest start a program named by git config (diff driver, textconv, gpg).
+GIT_UNSAFE_OPTIONS = {"--output", "--ext-diff", "--textconv", "--show-signature"}
+# ponytail: also matches an escaped "%%G"; fails closed instead of parsing pretty formats.
+GIT_SIGNATURE_PLACEHOLDER = re.compile(r"%[-+ ]?G")
+RG_UNSAFE_OPTIONS = {"--pre", "--hostname-bin"}
 
 
 def execute_run_command(
@@ -408,9 +414,17 @@ def command_policy_denial(argv: list[str], allowed_commands: tuple[str, ...] = (
         return _git_policy_denial(argv)
     if executable in PYTHON_COMMANDS:
         return _python_policy_denial(argv)
+    if executable in {"rg", "rg.exe"} and _has_option(argv, RG_UNSAFE_OPTIONS):
+        return "rg options that start programs are not allowed by default."
     if executable in {"pytest", "pytest.exe", "rg", "rg.exe"}:
         return None
     return "Command is not allowed by default."
+
+
+def _has_option(argv: list[str], options: set[str]) -> bool:
+    # ponytail: every token is checked, because an option value can be "--" (rg -e -- --pre=x),
+    # so a literal "--pre" search pattern is denied too; a per-tool option parser would tell them apart.
+    return any(arg.split("=", 1)[0] in options for arg in argv[1:])
 
 
 def _matches_allowed_command(argv: list[str], allowed_commands: tuple[str, ...]) -> bool:
@@ -460,9 +474,14 @@ def _git_policy_denial(argv: list[str]) -> str | None:
     if len(argv) < 2:
         return "Git command must include a read-only subcommand."
     subcommand = argv[1].lower()
-    if subcommand in GIT_READ_ONLY_SUBCOMMANDS:
-        return None
-    return "Only read-only git commands are allowed by default."
+    if subcommand not in GIT_READ_ONLY_SUBCOMMANDS:
+        return "Only read-only git commands are allowed by default."
+    if _has_option(argv, GIT_UNSAFE_OPTIONS) or any(
+        arg.startswith(("--format=", "--pretty=")) and GIT_SIGNATURE_PLACEHOLDER.search(arg)
+        for arg in argv
+    ):
+        return "Git options that write files or start programs are not allowed by default."
+    return None
 
 
 def _python_policy_denial(argv: list[str]) -> str | None:

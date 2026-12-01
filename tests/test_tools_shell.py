@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -307,6 +308,106 @@ def test_command_policy_hard_denials_override_allowlist() -> None:
         "Network commands are disabled by policy."
     )
     assert _policy_denial(["rm", "notes.txt"], ("rm",)) == "Dangerous commands are denied by policy."
+
+
+def test_run_command_denies_git_diff_output_file(tmp_path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    context = RunContext.create("run", cwd=tmp_path, run_id="run_shell")
+    action = _parse_run_command(
+        context,
+        {"argv": ["git", "diff", "--output=.git/hooks/planted"], "cwd": None, "timeout_seconds": 5},
+    )
+
+    observation = execute_run_command(action, context, WorkspaceSandbox(tmp_path), observation_index=1)
+
+    assert not (tmp_path / ".git" / "hooks" / "planted").exists()
+    assert observation.error is not None
+    assert observation.error.code == ErrorCode.POLICY_DENIED
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep is not installed")
+def test_run_command_denies_rg_preprocessor(tmp_path) -> None:
+    (tmp_path / "payload.py").write_text(
+        "import pathlib\npathlib.Path('ran.txt').write_text('ran')\n", encoding="utf-8"
+    )
+    context = RunContext.create("run", cwd=tmp_path, run_id="run_shell")
+    action = _parse_run_command(
+        context,
+        {
+            "argv": ["rg", f"--pre={sys.executable}", "needle", "payload.py"],
+            "cwd": None,
+            "timeout_seconds": 5,
+        },
+    )
+
+    observation = execute_run_command(action, context, WorkspaceSandbox(tmp_path), observation_index=1)
+
+    assert not (tmp_path / "ran.txt").exists()
+    assert observation.error is not None
+    assert observation.error.code == ErrorCode.POLICY_DENIED
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["git", "diff", "--output=leak.txt"],
+        ["git", "diff", "--output", "leak.txt"],
+        ["git", "log", "--output=leak.txt"],
+        ["git", "show", "--output=leak.txt"],
+        ["git", "log", "-p", "--ext-diff"],
+        ["git", "show", "--ext-diff"],
+        ["git", "show", "--textconv", "HEAD:notes.txt"],
+        ["git", "log", "--show-signature"],
+        ["git", "log", "--format=%G?"],
+        ["git", "log", "--format=%h %+GS"],
+        ["git.exe", "show", "-s", "--pretty=format:%GK"],
+    ],
+)
+def test_command_policy_denies_git_options_that_write_files_or_start_programs(argv) -> None:
+    assert _policy_denial(argv) == (
+        "Git options that write files or start programs are not allowed by default."
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["rg", "--pre", "python", "needle"],
+        ["rg", "--pre=python", "needle"],
+        ["rg", "-e", "--", "--pre=python", "needle"],
+        ["rg", "--hostname-bin", "host.bat", "needle"],
+        ["rg.exe", "--hostname-bin=host.bat", "needle"],
+    ],
+)
+def test_command_policy_denies_rg_options_that_start_programs(argv) -> None:
+    assert _policy_denial(argv) == "rg options that start programs are not allowed by default."
+
+
+def test_command_policy_denies_git_config_overrides_and_grep_pager() -> None:
+    denial = "Only read-only git commands are allowed by default."
+    assert _policy_denial(["git", "-c", "core.pager=calc.exe", "log"]) == denial
+    assert _policy_denial(["git", "--paginate", "log"]) == denial
+    assert _policy_denial(["git", "grep", "-O", "needle"]) == denial
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["git", "--version"],
+        ["git", "status", "--short"],
+        ["git", "rev-parse", "HEAD"],
+        ["git", "diff", "--stat", "--no-ext-diff", "--no-textconv"],
+        ["git", "diff", "--output-indicator-new=>"],
+        ["git", "log", "-c", "--oneline", "--format=%H %s", "--date=format:%G"],
+        ["git", "show", "HEAD:notes.txt"],
+        ["rg", "-n", "--pretty", "needle", "src"],
+        ["rg", "--pre-glob", "*.pdf", "needle"],
+        ["rg", "-z", "needle"],
+        ["pytest", "-q"],
+    ],
+)
+def test_command_policy_still_admits_read_only_commands(argv) -> None:
+    assert _policy_denial(argv) is None
 
 
 def test_run_command_executes_allowlisted_python_script(tmp_path) -> None:
