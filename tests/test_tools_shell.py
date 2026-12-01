@@ -434,6 +434,24 @@ def test_run_command_starts_bare_python_as_the_agent_interpreter_on_windows(tmp_
     assert observation.data["argv"][0] == "python"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="CreateProcess searches the current directory before PATH")
+def test_agent_process_ignores_planted_exe_in_its_current_directory_on_windows(tmp_path) -> None:
+    shutil.copyfile(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "where.exe", tmp_path / "git.exe")
+    env = {k: v for k, v in os.environ.items() if k.casefold() != "nodefaultcurrentdirectoryinexepath"}
+    env["PYTHONPATH"] = str(Path(shell_tool.__file__).resolve().parents[2])
+    probe = (
+        "import agent, subprocess; "
+        "print(subprocess.run(['git', '--version'], capture_output=True, text=True).stdout)"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-c", probe], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("git version"), done.stdout
+
+
 def test_run_command_executes_allowlisted_python_script(tmp_path) -> None:
     (tmp_path / "script.py").write_text("print('allowed')\n", encoding="utf-8")
     context = RunContext.create("run", cwd=tmp_path, run_id="run_shell")
