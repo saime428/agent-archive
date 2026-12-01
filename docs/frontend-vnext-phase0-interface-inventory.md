@@ -85,7 +85,7 @@ data: <JSON，含 event/sequence/elapsed_ms 及事件负载>
 | `observation` | 工具结果的 `status`、`summary` 与 action 摘要 | 工具路径 |
 | `approval_required` | 待审批 action 详情；**触发服务端 300s 审批倒计时** | 风险动作 |
 | `approval_granted` / `approval_denied` / `approval_timed_out` | 审批结局 | 风险动作 |
-| `capability_warning` | `requested`、`fallback`（native_tools 降级）；**不在旧前端 sse.js 目录内**——未知事件必须被忽略而非报错，新 Adapter 保持此宽容 | 能力不匹配 |
+| `capability_warning` | `requested`、`fallback`（native_tools 降级；选中的 Skill 加载失败时 `requested` 为 `skill <name>`，`fallback` 为实际加载的 Skill 名或 `no skills`）；**不在旧前端 sse.js 目录内**——未知事件必须被忽略而非报错，新 Adapter 保持此宽容 | 能力不匹配 |
 | `final` | turn 结果 payload | 终态 |
 | `error` | `error` 字符串 | 终态 |
 

@@ -807,13 +807,13 @@ def test_cancelled_run_stays_cancelled_when_judging_then_fails(tmp_path: Path, m
     assert json.loads(report.report_path.read_text(encoding="utf-8"))["aborted"] == "cancelled"
 
 
-def test_unknown_configured_skill_drops_the_skills_silently_instead_of_failing(tmp_path: Path) -> None:
-    # Evidence for item K: the loop swallows SkillError, so the attempt runs without any skill.
+def test_unknown_configured_skill_is_skipped_and_the_loadable_ones_still_load(tmp_path: Path) -> None:
+    # Attempt workspaces are fresh, so a workspace-only skill is unknown there: the loop skips it and keeps the rest.
     config = replace(DAILY, default_skills=("code-dev", "workspace-only-skill"))
     report = run_live_eval(tmp_path, config, python=sys.executable, cases=(NOTE,), repeat=1,
                            llm_factory=lambda _config: FakeLLMClient(actions=[]))
     assert report.attempts[0].terminal == "done"
-    assert report.header["skills"] == []
+    assert report.header["skills"] == ["code-dev"]
 
 
 def _skills_workspace(tmp_path: Path, skills: str) -> Path:
@@ -834,7 +834,7 @@ def _run_cli(workspace: Path, monkeypatch):
 def test_cli_warns_when_configured_skills_were_not_loaded(tmp_path: Path, monkeypatch) -> None:
     result = _run_cli(_skills_workspace(tmp_path, '["code-dev", "ws-only"]'), monkeypatch)
     assert result.exit_code == 0, result.output
-    assert "warning: configured skills not loaded in attempt workspaces: code-dev, ws-only" in result.output
+    assert "warning: configured skills not loaded in attempt workspaces: ws-only" in result.output.splitlines()
 
 
 def test_cli_does_not_warn_when_the_configured_skills_loaded(tmp_path: Path, monkeypatch) -> None:

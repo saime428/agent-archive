@@ -18,6 +18,8 @@ def render_summary(
     skills: list[SkillMetadata],
     memory_entries: list[MemoryEntry],
     config: AgentConfig,
+    *,
+    skill_errors: list[tuple[str, str]],
 ) -> str:
     action = actions[-1]
     observation = observations[-1]
@@ -45,6 +47,8 @@ def render_summary(
         lines.extend(_ask_user_lines(observation))
     lines.extend(_project_instruction_lines(project_instructions))
     lines.extend(_skill_lines(skills))
+    for name, reason in skill_errors:
+        lines.extend([f"- skill_not_loaded: {name}", f"  reason: {reason}"])
     lines.extend(_memory_lines(memory_entries))
     lines.extend(_config_lines(config))
     changed_lines = _changed_file_lines(observations)

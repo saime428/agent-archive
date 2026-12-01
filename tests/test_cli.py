@@ -2286,6 +2286,19 @@ def test_run_prints_capability_warning_event(tmp_path) -> None:
     assert "capability warning: native_tools unavailable; falling back to json-protocol" in result.output
 
 
+def test_run_reports_a_default_skill_that_cannot_load_and_keeps_the_rest(tmp_path) -> None:
+    workspace = tmp_path / "workspace"
+    (workspace / ".agent").mkdir(parents=True)
+    (workspace / ".agent" / "config.toml").write_text('default_skills = ["code-dev", "nope"]\n', encoding="utf-8")
+    runner = CliRunner()
+
+    result = runner.invoke(app, ["run", "--cwd", str(workspace), "inspect project"])
+
+    assert result.exit_code == 0
+    assert "capability warning: skill nope unavailable; falling back to code-dev" in result.output
+    assert "skills: ['code-dev']" in result.output
+
+
 def test_hooks_list_shows_builtins_and_state(tmp_path) -> None:
     runner = CliRunner()
     workspace = tmp_path / "workspace"
