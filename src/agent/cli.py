@@ -202,9 +202,9 @@ def release_doctor(
 
 def _validate_selected_skills(workspace: Path, skill: list[str] | None) -> None:
     # Mirror the automation attempt guard: an explicitly selected skill that
-    # cannot load fails the command up front instead of being silently dropped
-    # by the run loop's fail-safe (which exists to keep corrupt or disabled
-    # skill bodies out of the model, not to hide --skill typos).
+    # cannot load fails the command up front instead of being skipped with a
+    # warning by the run loop's fail-safe (which exists to keep corrupt or
+    # disabled skill bodies out of the model, not to wave --skill typos through).
     if not skill:
         return
     try:
@@ -1542,7 +1542,7 @@ def eval_live(
         f" usage_attempts: {totals['usage_attempts']}/{totals['attempts']} duration_ms: {totals['duration_ms']}\n"
     )
     console.file.write("terminals: " + " ".join(f"{k}={v}" for k, v in totals["terminals"].items()) + "\n")
-    # Attempt workspaces are fresh, so workspace-only skills are missing there; the loop then drops all of them.
+    # Attempt workspaces are fresh, so workspace-only skills are missing there; the loop skips them and keeps the rest.
     missing = [name for name in config.default_skills if name not in report.header["skills"]]
     if missing and any(attempt.run_id for attempt in report.attempts):
         warning = "warning: configured skills not loaded in attempt workspaces: " + ", ".join(missing)

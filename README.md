@@ -180,6 +180,16 @@ still override builtins. A user skill that collides with a builtin or project
 name fails closed with an actionable diagnostic instead of silently shadowing
 it; `~/.agent/skills-state.json` records only the disabled user skill names.
 
+A run loads the skills named in `default_skills` one by one. A name that cannot
+be loaded (unknown or disabled) is skipped and the others still load:
+the run prints `capability warning: skill <name> unavailable; falling back to
+<loaded skills>` (the Workbench shows the same notice), and `summary.md` lists
+it as `skill_not_loaded` with the reason. A problem that breaks the whole
+catalog, such as a name collision or an unreadable `SKILL.md`, is reported for
+every requested skill; `agent skills doctor` names the cause. An explicitly
+selected skill (`--skill`, or an automation's `skills`) that cannot load still
+fails before the run starts.
+
 ```powershell
 agent skills list
 agent skills show <name>

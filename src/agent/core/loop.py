@@ -159,14 +159,32 @@ def run_once(
         context.cwd,
         max_chars=context.budget.project_instructions_chars,
     )
-    try:
-        skills = load_selected_skills(
-            context.cwd,
-            selected_skills if selected_skills is not None else effective_config.default_skills,
-            max_chars=context.budget.skill_body_chars,
+    skills: list[SkillMetadata] = []
+    skill_errors: list[tuple[str, str]] = []
+    # ponytail: one catalog scan per name, so one unloadable skill cannot take the others down. Fine for the
+    # handful of names a run selects; give skills.py a per-name-tolerant loader if that list ever grows.
+    for name in (selected_skills if selected_skills is not None else effective_config.default_skills):
+        try:
+            skills += load_selected_skills(context.cwd, [name], max_chars=context.budget.skill_body_chars)
+        except SkillError as exc:
+            # Both reach the user and can carry untrusted text (project config, a quoted skill document):
+            # escape the name; redact the message before cutting it to one bounded line.
+            skill_errors.append(
+                (
+                    name.encode("unicode_escape").decode("ascii")[:64],
+                    " ".join(redact_value(str(exc)).value.split())[:200],
+                )
+            )
+    for name, _reason in dict.fromkeys(skill_errors):
+        _emit_event(
+            event_handler,
+            "capability_warning",
+            {
+                "run_id": context.run_id,
+                "requested": f"skill {name}",
+                "fallback": ", ".join(skill.name for skill in skills) or "no skills",
+            },
         )
-    except SkillError:
-        skills = []
     memory_entries = MemoryStore(context.cwd).retrieve(
         task,
         max_items=effective_config.memory_max_items,
@@ -534,6 +552,7 @@ def run_once(
         traces=traces,
         project_instructions=project_instructions,
         skills=skills,
+        skill_errors=skill_errors,
         memory_entries=memory_entries,
         config=effective_config,
         hooks_path=hooks_path,
@@ -561,6 +580,7 @@ def _finalize_run(
     traces: list[TraceRecord],
     project_instructions: ProjectInstructions,
     skills: list[SkillMetadata],
+    skill_errors: list[tuple[str, str]],
     memory_entries: list[MemoryEntry],
     config: AgentConfig,
     hooks_path: Path,
@@ -577,6 +597,7 @@ def _finalize_run(
         traces=traces,
         project_instructions=project_instructions,
         skills=skills,
+        skill_errors=skill_errors,
         memory_entries=memory_entries,
         config=config,
         tool_calls_path=tool_calls_path,
@@ -1537,6 +1558,7 @@ def _write_run_logs(
     traces: list[TraceRecord],
     project_instructions: ProjectInstructions,
     skills: list[SkillMetadata],
+    skill_errors: list[tuple[str, str]],
     memory_entries: list[MemoryEntry],
     config: AgentConfig,
     tool_calls_path: Path,
@@ -1584,7 +1606,9 @@ def _write_run_logs(
         tool_calls_path,
         "\n".join(records) + "\n",
     )
-    summary = render_summary(context, actions, observations, project_instructions, skills, memory_entries, config)
+    summary = render_summary(
+        context, actions, observations, project_instructions, skills, memory_entries, config, skill_errors=skill_errors
+    )
     redacted_summary = redact_value(summary)
     redaction_replacements += redacted_summary.replacements
     summary_text = redacted_summary.value
