@@ -38,4 +38,5 @@
 - [agent-interview-summary.md](agent-interview-summary.md) — 访谈式项目介绍（早于 v1.0，仅作背景）
 - [qunt-crux-research-2026-07-22.md](qunt-crux-research-2026-07-22.md) — 研究笔记
 - [open-source-agent-comparison-2026-11-29.md](open-source-agent-comparison-2026-11-29.md) — 13 个开源 agent 的源码级横向对比与可借鉴清单
+- [verification/live-baseline-eval.md](verification/live-baseline-eval.md) — 实时基线评测的首份结果（`deepseek-flash`，默认步数和 30 步各跑一次）
 - `agent-handoff-*.md` — 各轮会话交接记录
